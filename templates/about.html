@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}About &amp; Privacy — PrepPulse{% endblock %}
+
+{% block content %}
+<main class="container-narrow main-content">
+  <section class="card">
+    <span class="badge">About PrepPulse</span>
+    <h1 style="font-size: 1.75rem; margin: 12px 0 10px; letter-spacing: -0.02em;">
+      Built for fair, private interview practice
+    </h1>
+    <p class="muted" style="margin-top: 0;">
+      PrepPulse helps students, freshers, and working professionals turn their own resume into a
+      structured interview practice experience with role-relevant questions and rubric-based feedback.
+    </p>
+
+    <hr style="border: 0; border-top: 1px solid var(--border); margin: 22px 0;" />
+
+    <h2 style="font-size: 1.15rem; margin: 0 0 8px;">Privacy &amp; Data Handling</h2>
+    <ul class="clean-list muted">
+      <li>Uploaded PDF resumes are deleted from the server immediately after text extraction.</li>
+      <li>Evaluations focus strictly on the substance of your answers against a transparent 5-dimension rubric.</li>
+      <li>You can permanently delete any interview session and all associated data at any time.</li>
+    </ul>
+
+    <div class="actions-row" style="margin-top: 24px;">
+      <a href="{% if current_user and current_user.role == 'candidate' %}/practice{% else %}/signup{% endif %}"
+         class="btn btn-primary">
+        Start Practising
+      </a>
+      <a href="/" class="btn btn-secondary">Back to Home</a>
+    </div>
+  </section>
+</main>
+{% endblock %}

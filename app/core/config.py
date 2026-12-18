@@ -1,0 +1,70 @@
+from functools import lru_cache
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application configuration loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    app_name: str = "PrepPulse"
+    app_env: str = "development"
+    app_secret_key: str = "dev-secret-key-change-in-production"
+    database_url: str = "sqlite:///./preppulse.db"
+
+    # Groq configuration
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_whisper_model: str = "whisper-large-v3-turbo"
+    groq_timeout_seconds: float = 30.0
+    groq_max_retries: int = 2
+
+    # Beyond Presence configuration
+    beyond_presence_api_key: str = ""
+    beyond_presence_base_url: str = "https://api.bey.dev/v1"
+    beyond_presence_avatar_id: str = "258b0d85-1643-4cbf-86fa-0f0521599317"
+
+    # Upload & PDF settings
+    max_upload_mb: int = 5
+    upload_dir: str = "./uploads"
+    max_resume_chars: int = 12000
+    min_resume_chars: int = 50
+
+    # Interview settings
+    default_question_count: int = 8
+    max_followups_per_session: int = 2
+    demo_mode: bool = False
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def upload_path(self) -> Path:
+        path = Path(self.upload_dir).resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def is_groq_configured(self) -> bool:
+        return bool(self.groq_api_key and self.groq_api_key.strip())
+
+    @property
+    def is_beyond_presence_configured(self) -> bool:
+        return bool(
+            self.beyond_presence_api_key
+            and self.beyond_presence_api_key.strip()
+            and self.beyond_presence_base_url
+            and self.beyond_presence_base_url.strip()
+        )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

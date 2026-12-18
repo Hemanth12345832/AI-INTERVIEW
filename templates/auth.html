@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+
+{% block title %}
+  {% if initial_mode == "signup" %}Sign Up — PrepPulse{% else %}Login — PrepPulse{% endif %}
+{% endblock %}
+
+{% block content %}
+<main class="auth-wrapper">
+  <div class="card">
+    <div style="text-align:center; margin-bottom: 22px;">
+      <h1 id="auth-heading" style="font-size: 1.5rem; margin: 0 0 6px; letter-spacing:-0.02em;">
+        {% if initial_mode == "signup" %}Create Your Candidate Account{% else %}Welcome back to PrepPulse{% endif %}
+      </h1>
+      <p id="auth-subheading" class="muted small" style="margin:0;">
+        {% if initial_mode == "signup" %}
+          Register to save your interview history and performance reports.
+        {% else %}
+          Sign in to access your interview dashboard and reports.
+        {% endif %}
+      </p>
+    </div>
+
+    <div id="auth-alert" class="alert hidden" role="alert"></div>
+
+    <!-- Candidate Login Form -->
+    <form id="form-candidate-login" class="{% if initial_mode == 'signup' %}hidden{% endif %}">
+      <div class="form-group">
+        <label for="login-identifier">Username or Email <span class="req">*</span></label>
+        <input id="login-identifier" type="text" required autocomplete="username"
+               placeholder="aarav or aarav@example.com" />
+      </div>
+      <div class="form-group">
+        <label for="login-password">Password <span class="req">*</span></label>
+        <input id="login-password" type="password" required autocomplete="current-password"
+               placeholder="Enter your password" />
+      </div>
+      <div class="actions-row between" style="margin: 8px 0 18px;">
+        <label class="checkbox-label" style="margin:0;">
+          <input id="login-remember" type="checkbox" />
+          <span>Remember me</span>
+        </label>
+        <button id="btn-show-forgot" class="link-btn small" type="button">Forgot password?</button>
+      </div>
+      <button id="btn-candidate-login" class="btn btn-primary" style="width:100%;" type="submit">
+        Login
+      </button>
+      <div class="auth-footer-link">
+        Don't have an account?
+        <button id="btn-switch-signup" class="link-btn" type="button">Sign Up</button>
+      </div>
+    </form>
+
+    <!-- Candidate Forgot Password Form -->
+    <form id="form-forgot-password" class="hidden">
+      <p class="muted small" style="margin-top:0;">
+        Enter your registered email address to request password reset instructions.
+      </p>
+      <div class="form-group">
+        <label for="forgot-email">Email Address <span class="req">*</span></label>
+        <input id="forgot-email" type="email" required placeholder="aarav@example.com" />
+      </div>
+      <button class="btn btn-primary" style="width:100%;" type="submit">Send Reset Request</button>
+      <div class="auth-footer-link">
+        <button id="btn-back-to-login" class="link-btn" type="button">Back to Login</button>
+      </div>
+    </form>
+
+    <!-- Candidate Signup Form -->
+    <form id="form-candidate-signup" class="{% if initial_mode != 'signup' %}hidden{% endif %}">
+      <div class="form-group">
+        <label for="signup-fullname">Full Name <span class="req">*</span></label>
+        <input id="signup-fullname" type="text" required minlength="2" maxlength="120"
+               placeholder="Aarav Mehta" />
+      </div>
+      <div class="form-group">
+        <label for="signup-username">Username <span class="req">*</span></label>
+        <input id="signup-username" type="text" required minlength="3" maxlength="60"
+               placeholder="aarav_mehta" />
+      </div>
+      <div class="form-group">
+        <label for="signup-email">Email Address <span class="req">*</span></label>
+        <input id="signup-email" type="email" required placeholder="aarav@example.com" />
+      </div>
+      <div class="form-group">
+        <label for="signup-password">Password (min 8 chars) <span class="req">*</span></label>
+        <input id="signup-password" type="password" required minlength="8" autocomplete="new-password" />
+      </div>
+      <div class="form-group">
+        <label for="signup-confirm">Confirm Password <span class="req">*</span></label>
+        <input id="signup-confirm" type="password" required minlength="8" autocomplete="new-password" />
+      </div>
+      <button id="btn-candidate-signup" class="btn btn-primary" style="width:100%;" type="submit">
+        Create Account
+      </button>
+      <div class="auth-footer-link">
+        Already have an account?
+        <button id="btn-switch-login" class="link-btn" type="button">Login</button>
+      </div>
+    </form>
+  </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const alertEl = document.getElementById("auth-alert");
+  const formCandLogin = document.getElementById("form-candidate-login");
+  const formCandSignup = document.getElementById("form-candidate-signup");
+  const formForgot = document.getElementById("form-forgot-password");
+  const heading = document.getElementById("auth-heading");
+  const subheading = document.getElementById("auth-subheading");
+
+  function showAlert(msg, type = "error") {
+    alertEl.textContent = msg;
+    alertEl.className = `alert alert-${type}`;
+    alertEl.classList.remove("hidden");
+  }
+
+  function clearAlert() {
+    alertEl.classList.add("hidden");
+    alertEl.textContent = "";
+  }
+
+  function showView(view) {
+    clearAlert();
+    formCandLogin.classList.add("hidden");
+    formCandSignup.classList.add("hidden");
+    formForgot.classList.add("hidden");
+
+    if (view === "login") {
+      formCandLogin.classList.remove("hidden");
+      heading.textContent = "Welcome back to PrepPulse";
+      subheading.textContent = "Sign in to access your interview dashboard and reports.";
+    } else if (view === "signup") {
+      formCandSignup.classList.remove("hidden");
+      heading.textContent = "Create Your Candidate Account";
+      subheading.textContent = "Register to save your interview history and performance reports.";
+    } else if (view === "forgot") {
+      formForgot.classList.remove("hidden");
+      heading.textContent = "Reset Password";
+      subheading.textContent = "Request password reset assistance.";
+    }
+  }
+
+  document.getElementById("btn-switch-signup").addEventListener("click", () => showView("signup"));
+  document.getElementById("btn-switch-login").addEventListener("click", () => showView("login"));
+  document.getElementById("btn-show-forgot").addEventListener("click", () => showView("forgot"));
+  document.getElementById("btn-back-to-login").addEventListener("click", () => showView("login"));
+
+  async function postJson(url, payload) {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `Request failed (${resp.status})`);
+    return data;
+  }
+
+  formCandLogin.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAlert();
+    try {
+      const data = await postJson("/api/v1/auth/login", {
+        identifier: document.getElementById("login-identifier").value.trim(),
+        password: document.getElementById("login-password").value,
+        remember_me: document.getElementById("login-remember").checked,
+      });
+      window.location.href = data.redirect_url || "/dashboard";
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  formCandSignup.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAlert();
+    try {
+      const data = await postJson("/api/v1/auth/signup", {
+        full_name: document.getElementById("signup-fullname").value.trim(),
+        username: document.getElementById("signup-username").value.trim(),
+        email: document.getElementById("signup-email").value.trim(),
+        password: document.getElementById("signup-password").value,
+        confirm_password: document.getElementById("signup-confirm").value,
+      });
+      window.location.href = data.redirect_url || "/dashboard";
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+
+  formForgot.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearAlert();
+    try {
+      const data = await postJson("/api/v1/auth/forgot-password", {
+        email: document.getElementById("forgot-email").value.trim(),
+      });
+      showAlert(data.message, "success");
+    } catch (err) {
+      showAlert(err.message);
+    }
+  });
+})();
+</script>
+{% endblock %}

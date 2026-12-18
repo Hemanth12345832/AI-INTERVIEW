@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+
+{% block title %}Candidate Dashboard — PrepPulse{% endblock %}
+
+{% block content %}
+<main class="container main-content">
+  <div class="dashboard-header">
+    <div>
+      <span class="badge">Candidate Dashboard</span>
+      <h1 style="font-size: 1.75rem; margin: 8px 0 4px; letter-spacing: -0.02em;">
+        Welcome back, {{ current_user.name }}
+      </h1>
+      <p class="muted" style="margin:0;">Track your interview progress, review feedback reports, or start a new session.</p>
+    </div>
+    <a href="/practice?new=1" class="btn btn-primary btn-lg">Start New Interview</a>
+  </div>
+
+  <!-- Performance Overview -->
+  <div id="reports" class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">Latest Interview Score</div>
+      <div id="stat-latest" class="stat-value">--</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Average Score</div>
+      <div id="stat-average" class="stat-value">--</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Total Interviews</div>
+      <div id="stat-total" class="stat-value">0</div>
+    </div>
+  </div>
+
+  <!-- Interview History -->
+  <section id="history" class="card">
+    <div class="section-header">
+      <div>
+        <h2 style="margin:0 0 4px; font-size:1.15rem;">Previous Interviews &amp; History</h2>
+        <p class="muted small" style="margin:0;">Reopen completed performance reports or resume an in-progress session.</p>
+      </div>
+    </div>
+
+    <div id="history-empty" class="info-box hidden">
+      You haven't started an interview yet. Click <strong>Start New Interview</strong> above to upload your resume and begin.
+    </div>
+
+    <div id="history-table-wrap" class="table-wrap hidden">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Target Role</th>
+            <th>Focus</th>
+            <th>Mode</th>
+            <th>Status</th>
+            <th>Score</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="history-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  async function loadDashboard() {
+    const resp = await fetch("/api/v1/dashboard/summary");
+    if (resp.status === 401) {
+      window.location.href = "/login";
+      return;
+    }
+    const data = await resp.json();
+
+    document.getElementById("stat-total").textContent = data.total_interviews;
+    document.getElementById("stat-latest").textContent =
+      data.latest_score !== null ? `${data.latest_score} / 100` : "No scores yet";
+    document.getElementById("stat-average").textContent =
+      data.average_score !== null ? `${data.average_score} / 100` : "--";
+
+    const emptyEl = document.getElementById("history-empty");
+    const tableWrap = document.getElementById("history-table-wrap");
+    const tbody = document.getElementById("history-tbody");
+
+    if (!data.history || !data.history.length) {
+      emptyEl.classList.remove("hidden");
+      tableWrap.classList.add("hidden");
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    tableWrap.classList.remove("hidden");
+    tbody.innerHTML = "";
+
+    data.history.forEach((item) => {
+      const tr = document.createElement("tr");
+      const scoreText = item.overall_score !== null
+        ? `${item.overall_score} (${item.score_label || ""})`
+        : "—";
+
+      const actionBtn = item.status === "completed"
+        ? `<a href="/practice?session_id=${item.session_id}&view=report" class="btn btn-secondary btn-sm">View Report</a>`
+        : `<a href="/practice?session_id=${item.session_id}" class="btn btn-primary btn-sm">Resume</a>`;
+
+      tr.innerHTML = `
+        <td><strong>${item.target_role}</strong></td>
+        <td>${item.interview_type}</td>
+        <td>${item.mode}</td>
+        <td><span class="pill">${item.status.replace("_", " ")}</span></td>
+        <td>${scoreText}</td>
+        <td style="display:flex; gap:8px;">
+          ${actionBtn}
+          <button class="btn btn-ghost btn-sm btn-del-row" data-id="${item.session_id}" type="button">Delete</button>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+
+    document.querySelectorAll(".btn-del-row").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sid = btn.dataset.id;
+        await fetch(`/api/v1/sessions/${sid}`, { method: "DELETE" });
+        loadDashboard();
+      });
+    });
+  }
+
+  loadDashboard();
+})();
+</script>
+{% endblock %}

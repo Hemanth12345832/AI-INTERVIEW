@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+
+{% block content %}
+<main id="home" class="landing-page">
+  <!-- Hero Section -->
+  <section class="lp-hero">
+    <div class="container">
+      <div class="lp-hero-inner">
+        <div class="lp-eyebrow">AI Interview Preparation Platform</div>
+        <h1 class="lp-hero-title">Prepare Better. Interview Smarter.</h1>
+        <p class="lp-hero-desc">
+          Turn your resume into a personalised interview experience. Practise with AI-powered text
+          and video interviews, receive meaningful feedback, and improve your interview skills.
+        </p>
+        <div class="lp-hero-actions">
+          <a href="{% if current_user %}/practice{% else %}/signup{% endif %}"
+             class="btn btn-primary btn-lg">
+            Start Practising
+          </a>
+          <a href="#features" class="btn btn-secondary btn-lg">
+            Explore Features
+          </a>
+        </div>
+        <div class="lp-highlights" aria-label="Platform highlights">
+          <span>Resume-Tailored Questions</span>
+          <span class="lp-dot" aria-hidden="true"></span>
+          <span>Text &amp; Interactive Video Modes</span>
+          <span class="lp-dot" aria-hidden="true"></span>
+          <span>Structured 5-Dimension Rubric</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- How It Works Section -->
+  <section id="how-it-works" class="lp-section">
+    <div class="container">
+      <div class="lp-section-head">
+        <span class="badge">How It Works</span>
+        <h2 class="lp-section-title">Four steps from resume to interview readiness</h2>
+        <p class="lp-section-sub">
+          A clear, structured preparation workflow built around your actual background and target role.
+        </p>
+      </div>
+      <div class="lp-steps-grid">
+        <article class="lp-step-card">
+          <div class="lp-step-index">Step 01</div>
+          <h3>Upload Your Resume.</h3>
+          <p>Upload your PDF resume securely. PrepPulse extracts your skills, projects, and experience for the session.</p>
+        </article>
+        <article class="lp-step-card">
+          <div class="lp-step-index">Step 02</div>
+          <h3>AI Analyses Your Profile.</h3>
+          <p>Your profile is mapped to your target role so every question reflects your real experience.</p>
+        </article>
+        <article class="lp-step-card">
+          <div class="lp-step-index">Step 03</div>
+          <h3>Practise Through Text or Video Interviews.</h3>
+          <p>Choose a focused written session or an interactive AI video interview with spoken responses.</p>
+        </article>
+        <article class="lp-step-card">
+          <div class="lp-step-index">Step 04</div>
+          <h3>Receive Your Performance Report.</h3>
+          <p>Get an overall score, rubric breakdown, evidence-based feedback, and concrete next steps.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features Section -->
+  <section id="features" class="lp-section lp-section-surface">
+    <div class="container">
+      <div class="lp-section-head">
+        <span class="badge">Features</span>
+        <h2 class="lp-section-title">Everything you need to practise with purpose</h2>
+        <p class="lp-section-sub">
+          Designed for students, freshers, and working professionals preparing for high-stakes interviews.
+        </p>
+      </div>
+      <div class="lp-features-grid">
+        <article class="lp-feature-card">
+          <div class="lp-feature-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="16" y1="13" x2="8" y2="13"></line>
+              <line x1="16" y1="17" x2="8" y2="17"></line>
+            </svg>
+          </div>
+          <h3>AI Resume Analysis</h3>
+          <p>Turns your PDF resume into a structured profile of skills, tools, projects, and discussion topics you can review and refine.</p>
+        </article>
+        <article class="lp-feature-card">
+          <div class="lp-feature-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+          </div>
+          <h3>Personalised Interview Questions</h3>
+          <p>Tailors each question to your target job title, experience level, and projects instead of generic lists.</p>
+        </article>
+        <article class="lp-feature-card">
+          <div class="lp-feature-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+          </div>
+          <h3>Text-Based Interviews</h3>
+          <p>Practise structured written answers at your own pace with instant turn-by-turn feedback and session resume support.</p>
+        </article>
+        <article class="lp-feature-card">
+          <div class="lp-feature-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="23 7 16 12 23 17 23 7"></polygon>
+              <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+            </svg>
+          </div>
+          <h3>AI Video Interviews</h3>
+          <p>Speak directly with an interactive AI video interviewer in a dedicated virtual interview room with audio controls.</p>
+        </article>
+        <article class="lp-feature-card">
+          <div class="lp-feature-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+          </div>
+          <h3>Intelligent Follow-Up Questions</h3>
+          <p>Asks targeted follow-up questions that probe deeper into your reasoning, architecture, and trade-offs.</p>
+        </article>
+        <article class="lp-feature-card">
+          <div class="lp-feature-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="20" x2="18" y2="10"></line>
+              <line x1="12" y1="20" x2="12" y2="4"></line>
+              <line x1="6" y1="20" x2="6" y2="14"></line>
+            </svg>
+          </div>
+          <h3>Performance Scoring and Feedback</h3>
+          <p>Evaluates every response across five transparent rubric dimensions with strengths, gaps, and model answer guidance.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+</main>
+{% endblock %}

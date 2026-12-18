@@ -1,0 +1,349 @@
+{% extends "base.html" %}
+
+{% block title %}Practice Interview — PrepPulse{% endblock %}
+
+{% block content %}
+<main class="container-narrow main-content">
+  <!-- Stepper -->
+  <nav id="stepper" class="stepper" aria-label="Interview progress">
+    <div class="step active" data-step="details">1. Details</div>
+    <div class="step" data-step="upload">2. Resume</div>
+    <div class="step" data-step="analysis">3. Profile</div>
+    <div class="step" data-step="mode">4. Mode</div>
+    <div class="step" data-step="interview">5. Interview</div>
+    <div class="step" data-step="report">6. Report</div>
+  </nav>
+
+  <!-- Global Alert -->
+  <div id="global-alert" class="alert hidden" role="alert" aria-live="polite"></div>
+
+  <!-- Screen 1: Candidate Details (starts workflow directly on /practice) -->
+  <section id="screen-details" class="card">
+    <div class="section-header">
+      <div>
+        <h1 style="font-size:1.5rem; margin:0 0 4px;">Start Your Practice Interview</h1>
+        <p class="muted" style="margin:0;">Enter your name and the role you are applying for.</p>
+      </div>
+      <span class="pill">Practice Session</span>
+    </div>
+
+    <form id="form-details" novalidate>
+      <div class="form-group">
+        <label for="candidate-name">Your Name <span class="req">*</span></label>
+        <input id="candidate-name" name="candidate_name" type="text" required maxlength="120"
+               value="{{ current_user.name if current_user and current_user.role == 'candidate' else '' }}"
+               placeholder="e.g., Aarav Sharma" />
+      </div>
+      <div class="form-group">
+        <label for="target-role">Target Job Role <span class="req">*</span></label>
+        <input id="target-role" name="target_role" type="text" required maxlength="160"
+               placeholder="e.g., Python Backend Developer, Data Analyst, Product Manager" />
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="experience-level">Experience Level</label>
+          <select id="experience-level" name="experience_level">
+            <option value="fresher">Fresher / Student</option>
+            <option value="0-2_years">0–2 Years</option>
+            <option value="3-5_years">3–5 Years</option>
+            <option value="5+_years">5+ Years</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="interview-type">Interview Focus</label>
+          <select id="interview-type" name="interview_type">
+            <option value="mixed">Mixed (Recommended)</option>
+            <option value="technical">Technical</option>
+            <option value="behavioural">Behavioural</option>
+            <option value="hr">HR / General</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="checkbox-label">
+          <input id="consent-checkbox" type="checkbox" required />
+          <span>
+            I consent to PrepPulse processing my resume and interview responses to generate
+            personalised practice feedback.
+          </span>
+        </label>
+      </div>
+      <div class="actions-row">
+        <button id="btn-create-session" class="btn btn-primary" type="submit">
+          Continue to Resume Upload
+        </button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Screen 2: Resume Upload -->
+  <section id="screen-upload" class="card hidden">
+    <h2 style="margin-top:0;">Upload Your Resume (PDF)</h2>
+    <p class="muted">
+      Upload a text-based PDF resume (max {{ max_upload_mb }} MB). The file is deleted immediately after extraction.
+    </p>
+    <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Drop PDF resume here or browse">
+      <input id="resume-file-input" type="file" accept=".pdf,application/pdf" class="sr-only" />
+      <p class="drop-title">Drag &amp; drop your PDF here</p>
+      <p class="muted">or</p>
+      <button id="btn-browse-file" class="btn btn-secondary" type="button">Browse PDF File</button>
+      <p id="selected-file-info" class="file-info hidden"></p>
+    </div>
+    <div id="upload-progress-wrap" class="progress-wrap hidden">
+      <div class="progress-bar-bg">
+        <div id="upload-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+      </div>
+      <p id="upload-status-text" class="muted small">Uploading and analysing resume...</p>
+    </div>
+    <div class="actions-row">
+      <button id="btn-upload-resume" class="btn btn-primary" type="button" disabled>
+        Upload &amp; Analyse Resume
+      </button>
+    </div>
+  </section>
+
+  <!-- Screen 3: Resume Analysis -->
+  <section id="screen-analysis" class="card hidden">
+    <div class="section-header">
+      <div>
+        <h2 style="margin:0 0 4px;">Extracted Resume Profile</h2>
+        <p class="muted small" style="margin:0;">Review what PrepPulse extracted. You can edit skills or summary if needed.</p>
+      </div>
+      <button id="btn-toggle-edit-profile" class="btn btn-secondary btn-sm" type="button">
+        Edit Profile
+      </button>
+    </div>
+
+    <div id="profile-view" class="profile-grid">
+      <div class="profile-block full-width">
+        <h3>Summary</h3>
+        <p id="profile-summary-text" style="margin:0;"></p>
+      </div>
+      <div class="profile-block">
+        <h3>Skills</h3>
+        <div id="profile-skills-tags" class="tags"></div>
+      </div>
+      <div class="profile-block">
+        <h3>Tools &amp; Technologies</h3>
+        <div id="profile-tools-tags" class="tags"></div>
+      </div>
+      <div class="profile-block full-width">
+        <h3>Projects</h3>
+        <ul id="profile-projects-list" class="clean-list"></ul>
+      </div>
+      <div class="profile-block full-width">
+        <h3>Likely Interview Topics</h3>
+        <div id="profile-topics-tags" class="tags"></div>
+      </div>
+    </div>
+
+    <form id="profile-edit-form" class="hidden">
+      <div class="form-group">
+        <label for="edit-summary">Summary</label>
+        <textarea id="edit-summary" rows="3"></textarea>
+      </div>
+      <div class="form-group">
+        <label for="edit-skills">Skills (comma-separated)</label>
+        <input id="edit-skills" type="text" />
+      </div>
+      <div class="form-group">
+        <label for="edit-tools">Tools (comma-separated)</label>
+        <input id="edit-tools" type="text" />
+      </div>
+      <div class="actions-row">
+        <button id="btn-save-profile" class="btn btn-primary btn-sm" type="submit">Save Changes</button>
+        <button id="btn-cancel-edit" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+      </div>
+    </form>
+
+    <div class="actions-row">
+      <button id="btn-to-mode" class="btn btn-primary" type="button">
+        Continue to Mode Selection
+      </button>
+    </div>
+  </section>
+
+  <!-- Screen 4: Mode Selection -->
+  <section id="screen-mode" class="card hidden">
+    <h2 style="margin-top:0;">Choose Your Interview Mode</h2>
+    <p class="muted">Select the practice format that fits how you would like to prepare today.</p>
+
+    <div id="mode-recommendation-box" class="info-box">
+      <div style="font-weight:600; margin-bottom:4px;">
+        Recommended Mode: <span id="recommended-mode-label">Preparing recommendation...</span>
+      </div>
+      <p id="recommended-mode-reason" class="muted small" style="margin:0;"></p>
+    </div>
+
+    <div class="mode-options">
+      <label class="mode-card">
+        <input type="radio" name="interview_mode" value="text" checked />
+        <div>
+          <strong>Text Interview</strong>
+          <p class="muted">Prefer typing your answers? Choose a text-based interview and receive personalised feedback.</p>
+        </div>
+      </label>
+      <label class="mode-card" id="video-mode-option">
+        <input type="radio" name="interview_mode" value="video" id="radio-video-mode" />
+        <div>
+          <strong>Video Interview</strong>
+          <p class="muted">Practise answering interview questions with your AI interviewer in an interactive video experience.</p>
+        </div>
+      </label>
+    </div>
+
+    <div class="actions-row">
+      <button id="btn-start-interview" class="btn btn-primary btn-lg" type="button">
+        Start Interview
+      </button>
+    </div>
+  </section>
+
+  <!-- Screen 5: Interview Room (Supports both Text Mode & Video Mode) -->
+  <section id="screen-interview" class="card hidden">
+    <div class="interview-header">
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <span id="question-progress-pill" class="pill">Question 1 of 8</span>
+        <span id="question-remaining-pill" class="pill">7 remaining</span>
+        <span id="question-category-pill" class="pill">resume_project</span>
+        <span id="question-difficulty-pill" class="pill">medium</span>
+        <span id="question-followup-pill" class="pill pill-warn hidden">Follow-up</span>
+      </div>
+      <button id="btn-end-early" class="btn btn-ghost btn-sm" type="button">
+        End Interview
+      </button>
+    </div>
+
+    <!-- Video Mode Two-Column Layout -->
+    <div id="video-room-layout" class="video-room-grid hidden">
+      <!-- LEFT / MAIN AREA: Interactive AI Video Interviewer -->
+      <div class="avatar-stage">
+        <div class="avatar-stage-top">
+          <strong>PrepPulse AI Interviewer</strong>
+          <span id="video-conn-status" class="pill" style="background:#1e293b; color:#e2e8f0; border-color:#334155;">
+            Connecting...
+          </span>
+        </div>
+        <div id="video-avatar-body" class="avatar-stage-center">
+          <div class="avatar-monogram" aria-hidden="true">AI</div>
+          <p id="video-avatar-status" class="small" style="color:#cbd5e1; margin:0;">
+            Connecting to your AI interviewer...
+          </p>
+        </div>
+        <div class="avatar-stage-controls">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="btn-toggle-tts" class="btn btn-secondary btn-sm" type="button">
+              Read Question Aloud
+            </button>
+            <button id="btn-retry-video" class="btn btn-secondary btn-sm hidden" type="button">
+              Retry
+            </button>
+          </div>
+          <span class="small" style="color:#94a3b8;">AI Video Interview</span>
+        </div>
+      </div>
+
+      <!-- RIGHT AREA: Question & Progress -->
+      <div>
+        <div class="question-box" style="margin-bottom:0; height:100%;">
+          <div class="small muted" style="margin-bottom:6px;" id="video-q-meta">Current Question</div>
+          <h2 id="video-question-text" style="margin-top:0;">Loading question...</h2>
+          <p id="video-question-reason" class="muted small" style="margin-bottom:0;"></p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Video Bottom Controls: Mic Record + Transcribe + Text Fallback -->
+    <div id="video-bottom-controls" class="video-bottom-bar hidden">
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <button id="btn-mic-record" class="btn btn-primary btn-sm" type="button">
+          Record Spoken Answer
+        </button>
+        <span id="mic-status-text" class="muted small">Speak your answer or type below</span>
+      </div>
+      <button id="btn-fallback-text" class="btn btn-secondary btn-sm" type="button">
+        Switch to Text Mode
+      </button>
+    </div>
+
+    <div id="last-feedback-box" class="feedback-banner hidden">
+      <strong>Previous Answer Feedback (AI-generated):</strong>
+      <div id="last-feedback-content"></div>
+    </div>
+
+    <!-- Standard Text Mode Question Box -->
+    <div id="text-question-box" class="question-box">
+      <h2 id="current-question-text">Loading question...</h2>
+      <p id="current-question-reason" class="muted small" style="margin-bottom:0;"></p>
+    </div>
+
+    <form id="form-answer">
+      <div class="form-group">
+        <label for="answer-textarea">Your Answer</label>
+        <textarea id="answer-textarea" rows="6" required
+                  placeholder="Type a clear, structured response (or use Record Spoken Answer in Video mode)..."></textarea>
+      </div>
+      <div class="actions-row between">
+        <span id="answer-char-count" class="muted small">0 characters</span>
+        <button id="btn-submit-answer" class="btn btn-primary" type="submit">
+          Submit Answer
+        </button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Screen 6: Results Dashboard -->
+  <section id="screen-report" class="card hidden">
+    <div class="report-hero">
+      <div>
+        <span class="badge">AI-Generated Practice Feedback</span>
+        <h2 id="report-heading" style="margin:8px 0 4px;">Interview Performance Report</h2>
+        <p id="report-meta" class="muted small" style="margin:0;"></p>
+      </div>
+      <div class="score-circle">
+        <span id="report-overall-score" class="score-number">--</span>
+        <span class="score-max">/ 100</span>
+        <span id="report-score-label" class="score-label">--</span>
+      </div>
+    </div>
+
+    <p id="report-disclaimer" class="privacy-box"></p>
+
+    <h3>Rubric Category Breakdown</h3>
+    <div id="report-categories" class="category-bars"></div>
+
+    <div class="report-two-col">
+      <div class="profile-block">
+        <h3>Key Strengths</h3>
+        <ul id="report-strengths" class="clean-list"></ul>
+      </div>
+      <div class="profile-block">
+        <h3>Areas for Improvement</h3>
+        <ul id="report-improvements" class="clean-list"></ul>
+      </div>
+    </div>
+
+    <div class="profile-block">
+      <h3>Recommended Practice Plan</h3>
+      <ul id="report-recommendations" class="clean-list"></ul>
+    </div>
+
+    <h3>Question-by-Question Evidence &amp; Model Answer Guidance</h3>
+    <div id="report-questions-detail" class="question-details-list"></div>
+
+    <div class="actions-row between">
+      <button id="btn-retake" class="btn btn-secondary" type="button">
+        Start New Practice Interview
+      </button>
+      <button id="btn-delete-session" class="btn btn-danger" type="button">
+        Delete Session &amp; Data
+      </button>
+    </div>
+  </section>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/app.js"></script>
+{% endblock %}

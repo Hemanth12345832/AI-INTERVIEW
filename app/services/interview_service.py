@@ -1,0 +1,445 @@
+import logging
+from datetime import datetime, timezone
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models.answer import InterviewAnswer
+from app.models.question import InterviewQuestion
+from app.models.session import InterviewSession, SessionStatus
+from app.schemas.interview import (
+    AnswerFeedbackSummary,
+    QuestionOut,
+    StartInterviewResponse,
+    SubmitAnswerResponse,
+    VideoAvatarState,
+)
+from app.services.beyond_presence_service import (
+    BeyondPresenceClient,
+    get_active_avatar_id,
+)
+from app.services.groq_service import GroqService, GroqServiceError
+
+logger = logging.getLogger(__name__)
+
+INTERVIEW_PLANS: dict[str, list[str]] = {
+    "mixed": [
+        "resume_project",
+        "resume_project",
+        "role_specific",
+        "role_specific",
+        "problem_solving",
+        "problem_solving",
+        "behavioural",
+        "communication",
+    ],
+    "technical": [
+        "resume_project",
+        "resume_project",
+        "role_specific",
+        "role_specific",
+        "role_specific",
+        "problem_solving",
+        "problem_solving",
+        "resume_project",
+    ],
+    "hr": [
+        "communication",
+        "resume_project",
+        "behavioural",
+        "behavioural",
+        "communication",
+        "resume_project",
+        "behavioural",
+        "communication",
+    ],
+    "behavioural": [
+        "behavioural",
+        "resume_project",
+        "behavioural",
+        "problem_solving",
+        "behavioural",
+        "communication",
+        "behavioural",
+        "communication",
+    ],
+}
+
+
+def get_planned_category(interview_type: str, sequence_number: int) -> str:
+    plan = INTERVIEW_PLANS.get(interview_type, INTERVIEW_PLANS["mixed"])
+    idx = (sequence_number - 1) % len(plan)
+    return plan[idx]
+
+
+def _compact_profile_for_prompt(profile: dict | None) -> dict:
+    """Keep prompt payload compact and omit unnecessary personal contact fields."""
+    if not profile:
+        return {}
+    return {
+        "headline": profile.get("headline"),
+        "summary": profile.get("summary"),
+        "skills": (profile.get("skills") or [])[:12],
+        "tools": (profile.get("tools") or [])[:10],
+        "projects": (profile.get("projects") or [])[:3],
+        "experience": (profile.get("experience") or [])[:3],
+        "likely_interview_topics": (profile.get("likely_interview_topics") or [])[:5],
+    }
+
+
+def _build_conversation_context(session: InterviewSession) -> list[dict]:
+    context = []
+    for q in session.questions:
+        if q.answer:
+            context.append({"question": q.question_text, "answer": q.answer.answer_text})
+    return context
+
+
+def _to_question_out(q: InterviewQuestion) -> QuestionOut:
+    return QuestionOut(
+        question_id=q.id,
+        text=q.question_text,
+        category=q.category,
+        difficulty=q.difficulty,
+        is_followup=q.is_followup,
+        reason=q.reason,
+    )
+
+
+def start_interview(
+    db: Session,
+    session: InterviewSession,
+    requested_mode: str,
+    settings: Settings,
+    groq_service: GroqService,
+) -> StartInterviewResponse:
+    """Start or resume an interview session and return the current/first question."""
+    if session.status == SessionStatus.IN_PROGRESS.value and session.questions:
+        # Resume in-progress session (FR-21)
+        unanswered = [q for q in session.questions if q.answer is None]
+        current_q = unanswered[0] if unanswered else session.questions[-1]
+        return StartInterviewResponse(
+            session_id=session.id,
+            status=session.status,
+            mode=session.mode or "text",
+            question=_to_question_out(current_q),
+            question_number=current_q.sequence_number,
+            total_questions=session.planned_question_count,
+            video_avatar=VideoAvatarState(**session.video_session_json)
+            if session.video_session_json
+            else None,
+        )
+
+    if session.status not in {
+        SessionStatus.RESUME_ANALYSED.value,
+        SessionStatus.READY.value,
+    }:
+        raise ValueError(
+            f"Session must have an analysed resume before starting (current status: {session.status})."
+        )
+
+    effective_mode = requested_mode
+    session.mode = effective_mode
+    planned_cat = get_planned_category(session.interview_type, 1)
+
+    generated = groq_service.generate_question(
+        target_role=session.target_role,
+        experience_level=session.experience_level,
+        interview_type=session.interview_type,
+        question_number=1,
+        total_questions=session.planned_question_count,
+        planned_category=planned_cat,
+        resume_profile=_compact_profile_for_prompt(session.resume_profile_json),
+        conversation_context=[],
+    )
+
+    video_state: VideoAvatarState | None = None
+    if requested_mode == "video":
+        bp_client = BeyondPresenceClient(settings)
+        preferred_avatar = get_active_avatar_id(db, settings)
+        bp_session = bp_client.create_avatar_session(
+            candidate_name=session.candidate.name,
+            target_role=session.target_role,
+            resume_summary=session.resume_summary,
+            preferred_avatar_id=preferred_avatar,
+            greeting=(
+                f"Hello {session.candidate.name}, welcome to your PrepPulse practice interview "
+                f"for {session.target_role}. Here is your first question: {generated.question}"
+            ),
+        )
+        video_state = VideoAvatarState(
+            provider=bp_session.provider,
+            available=bp_session.available,
+            session_id=bp_session.session_id,
+            embed_url=bp_session.embed_url,
+            status=bp_session.status,
+            message=bp_session.message,
+        )
+        session.video_session_json = video_state.model_dump()
+
+    first_q = InterviewQuestion(
+        session_id=session.id,
+        question_text=generated.question,
+        category=generated.category or planned_cat,
+        difficulty=generated.difficulty,
+        reason=generated.reason,
+        is_followup=False,
+        sequence_number=1,
+    )
+    db.add(first_q)
+    session.transition_to(SessionStatus.IN_PROGRESS)
+    db.commit()
+    db.refresh(first_q)
+
+    return StartInterviewResponse(
+        session_id=session.id,
+        status=session.status,
+        mode=effective_mode,
+        question=_to_question_out(first_q),
+        question_number=1,
+        total_questions=session.planned_question_count,
+        video_avatar=video_state,
+    )
+
+
+def submit_answer(
+    db: Session,
+    session: InterviewSession,
+    question_id: str,
+    answer_text: str,
+    client_request_id: str | None,
+    settings: Settings,
+    groq_service: GroqService,
+) -> SubmitAnswerResponse:
+    """Persist answer idempotently, evaluate it, and return follow-up or next question."""
+    if session.status != SessionStatus.IN_PROGRESS.value:
+        raise ValueError(f"Interview is not in progress (status: {session.status}).")
+
+    # Idempotency check (Section 11.5 / Section 15)
+    if client_request_id:
+        existing_ans = (
+            db.query(InterviewAnswer)
+            .filter(
+                InterviewAnswer.session_id == session.id,
+                InterviewAnswer.client_request_id == client_request_id,
+            )
+            .first()
+        )
+        if existing_ans:
+            eval_data = existing_ans.evaluation_json or {}
+            next_q = (
+                db.query(InterviewQuestion)
+                .filter(
+                    InterviewQuestion.session_id == session.id,
+                    InterviewQuestion.sequence_number > existing_ans.question.sequence_number,
+                )
+                .order_by(InterviewQuestion.sequence_number)
+                .first()
+            )
+            return SubmitAnswerResponse(
+                session_id=session.id,
+                status=session.status,
+                feedback=AnswerFeedbackSummary(
+                    strengths=eval_data.get("strengths", []),
+                    improvements=eval_data.get("improvements", []),
+                    evaluation_status=existing_ans.evaluation_status,
+                ),
+                next_question=_to_question_out(next_q) if next_q else None,
+                question_number=next_q.sequence_number
+                if next_q
+                else existing_ans.question.sequence_number,
+                total_questions=session.planned_question_count,
+                completed=session.status == SessionStatus.COMPLETED.value,
+            )
+
+    question = (
+        db.query(InterviewQuestion)
+        .filter(
+            InterviewQuestion.id == question_id,
+            InterviewQuestion.session_id == session.id,
+        )
+        .first()
+    )
+    if not question:
+        raise LookupError("Question not found in this interview session.")
+
+    if question.answer is not None:
+        raise ValueError("This question has already been answered.")
+
+    # Evaluate answer; on Groq failure mark pending instead of assigning zero
+    eval_json: dict | None = None
+    eval_status = "completed"
+    eval_note: str | None = None
+    needs_followup = False
+    followup_angle = ""
+    strengths: list[str] = []
+    improvements: list[str] = []
+
+    try:
+        evaluation = groq_service.evaluate_answer(
+            question=question.question_text,
+            category=question.category,
+            target_role=session.target_role,
+            answer=answer_text,
+            resume_summary=session.resume_summary or "",
+        )
+        eval_json = evaluation.model_dump()
+        strengths = evaluation.strengths
+        improvements = evaluation.improvements
+        needs_followup = evaluation.needs_followup
+        followup_angle = evaluation.followup_angle
+    except GroqServiceError as exc:
+        logger.warning("Answer evaluation deferred due to provider error: %s", exc)
+        eval_status = "pending"
+        eval_note = str(exc)
+
+    answer = InterviewAnswer(
+        session_id=session.id,
+        question_id=question.id,
+        answer_text=answer_text,
+        client_request_id=client_request_id,
+        evaluation_json=eval_json,
+        evaluation_status=eval_status,
+    )
+    db.add(answer)
+    db.commit()
+    db.refresh(session)
+
+    # Check if interview is complete
+    current_seq = question.sequence_number
+    if current_seq >= session.planned_question_count:
+        session.transition_to(SessionStatus.COMPLETED)
+        session.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        return SubmitAnswerResponse(
+            session_id=session.id,
+            status=session.status,
+            feedback=AnswerFeedbackSummary(
+                strengths=strengths,
+                improvements=improvements,
+                evaluation_status=eval_status,
+                note=eval_note,
+            ),
+            next_question=None,
+            question_number=current_seq,
+            total_questions=session.planned_question_count,
+            completed=True,
+        )
+
+    # Decide follow-up vs next planned question
+    should_followup = (
+        needs_followup
+        and not question.is_followup
+        and session.followups_used < settings.max_followups_per_session
+    )
+    next_seq = current_seq + 1
+    next_category = (
+        question.category
+        if should_followup
+        else get_planned_category(session.interview_type, next_seq)
+    )
+
+    generated_next = groq_service.generate_question(
+        target_role=session.target_role,
+        experience_level=session.experience_level,
+        interview_type=session.interview_type,
+        question_number=next_seq,
+        total_questions=session.planned_question_count,
+        planned_category=next_category,
+        resume_profile=_compact_profile_for_prompt(session.resume_profile_json),
+        conversation_context=_build_conversation_context(session),
+        is_followup=should_followup,
+        followup_angle=followup_angle,
+    )
+
+    next_q = InterviewQuestion(
+        session_id=session.id,
+        question_text=generated_next.question,
+        category=generated_next.category or next_category,
+        difficulty=generated_next.difficulty,
+        reason=generated_next.reason,
+        is_followup=should_followup,
+        parent_question_id=question.id if should_followup else None,
+        sequence_number=next_seq,
+    )
+    db.add(next_q)
+    if should_followup:
+        session.followups_used += 1
+    db.commit()
+    db.refresh(next_q)
+
+    if (
+        session.mode == "video"
+        and session.video_session_json
+        and session.video_session_json.get("session_id")
+    ):
+        BeyondPresenceClient(settings).update_agent_question(
+            agent_id=session.video_session_json.get("session_id"),
+            candidate_name=session.candidate.name,
+            target_role=session.target_role,
+            question_text=next_q.question_text,
+            question_number=next_seq,
+            total_questions=session.planned_question_count,
+        )
+
+    return SubmitAnswerResponse(
+        session_id=session.id,
+        status=session.status,
+        feedback=AnswerFeedbackSummary(
+            strengths=strengths,
+            improvements=improvements,
+            evaluation_status=eval_status,
+            note=eval_note,
+        ),
+        next_question=_to_question_out(next_q),
+        question_number=next_seq,
+        total_questions=session.planned_question_count,
+        completed=False,
+    )
+
+
+def complete_interview(db: Session, session: InterviewSession) -> InterviewSession:
+    """Safely end an interview at planned count or candidate exit."""
+    if session.status == SessionStatus.COMPLETED.value:
+        return session
+    if session.status == SessionStatus.IN_PROGRESS.value:
+        session.transition_to(SessionStatus.COMPLETED)
+        session.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(session)
+        return session
+    raise ValueError(f"Cannot complete interview from status: {session.status}")
+
+
+def retry_video_connection(
+    db: Session,
+    session: InterviewSession,
+    settings: Settings,
+) -> VideoAvatarState:
+    """Retry creating a Beyond Presence avatar session for an active video interview."""
+    current_q = next((q for q in session.questions if q.answer is None), None)
+    greeting = (
+        f"Hello {session.candidate.name}, welcome back to your PrepPulse practice interview. "
+        f"Your current question is: {current_q.question_text}"
+        if current_q
+        else None
+    )
+    preferred_avatar = get_active_avatar_id(db, settings)
+    bp_session = BeyondPresenceClient(settings).create_avatar_session(
+        candidate_name=session.candidate.name,
+        target_role=session.target_role,
+        resume_summary=session.resume_summary,
+        preferred_avatar_id=preferred_avatar,
+        greeting=greeting,
+    )
+    video_state = VideoAvatarState(
+        provider=bp_session.provider,
+        available=bp_session.available,
+        session_id=bp_session.session_id,
+        embed_url=bp_session.embed_url,
+        status=bp_session.status,
+        message=bp_session.message,
+    )
+    session.mode = "video"
+    session.video_session_json = video_state.model_dump()
+    db.commit()
+    return video_state
