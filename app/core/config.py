@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,7 +17,11 @@ class Settings(BaseSettings):
     app_name: str = "PrepPulse"
     app_env: str = "development"
     app_secret_key: str = "dev-secret-key-change-in-production"
-    database_url: str = "sqlite:///./preppulse.db"
+    database_url: str = (
+        "sqlite:////tmp/preppulse.db"
+        if os.environ.get("VERCEL")
+        else "sqlite:///./preppulse.db"
+    )
 
     # Groq configuration
     groq_api_key: str = ""
@@ -32,7 +37,7 @@ class Settings(BaseSettings):
 
     # Upload & PDF settings
     max_upload_mb: int = 5
-    upload_dir: str = "./uploads"
+    upload_dir: str = "/tmp/uploads" if os.environ.get("VERCEL") else "./uploads"
     max_resume_chars: int = 12000
     min_resume_chars: int = 50
 

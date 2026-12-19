@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 from pathlib import Path
-import pymupdf as fitz
+from pypdf import PdfReader
 
 from app.core.config import Settings
 
@@ -57,7 +57,7 @@ def normalize_extracted_text(raw_text: str) -> str:
 def extract_text_from_pdf(file_path: Path, settings: Settings) -> PDFExtractionResult:
     """Extract and normalize text page-by-page from a PDF file."""
     try:
-        doc = fitz.open(file_path)
+        reader = PdfReader(str(file_path))
     except Exception as exc:
         raise PDFValidationError(
             "Could not open the PDF file. It may be corrupted or password-protected."
@@ -66,13 +66,13 @@ def extract_text_from_pdf(file_path: Path, settings: Settings) -> PDFExtractionR
     pages_text: list[str] = []
     pages_processed = 0
     try:
-        if doc.is_encrypted:
+        if reader.is_encrypted:
             raise PDFValidationError(
                 "Password-protected PDFs are not supported. Please upload an unlocked PDF."
             )
-        for page in doc:
+        for page in reader.pages:
             pages_processed += 1
-            page_text = page.get_text("text") or ""
+            page_text = page.extract_text() or ""
             if page_text.strip():
                 pages_text.append(page_text)
     except PDFValidationError:
@@ -81,8 +81,6 @@ def extract_text_from_pdf(file_path: Path, settings: Settings) -> PDFExtractionR
         raise PDFValidationError(
             "Failed to read pages from the PDF file. Please upload a valid text-based PDF."
         ) from exc
-    finally:
-        doc.close()
 
     combined = normalize_extracted_text("\n\n".join(pages_text))
     if len(combined) < settings.min_resume_chars:

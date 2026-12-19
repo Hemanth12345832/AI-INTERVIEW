@@ -25,8 +25,13 @@ engine = _create_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+_db_initialized = False
+
+
 def get_db() -> Generator[Session, None, None]:
     """FastAPI dependency yielding a SQLAlchemy database session."""
+    if not _db_initialized:
+        init_db()
     db = SessionLocal()
     try:
         yield db
@@ -36,6 +41,7 @@ def get_db() -> Generator[Session, None, None]:
 
 def init_db() -> None:
     """Create all database tables and apply safe additive column migrations."""
+    global _db_initialized
     from sqlalchemy import text
     from app.models import answer, auth, candidate, question, report, session  # noqa: F401
 
@@ -52,3 +58,4 @@ def init_db() -> None:
                 conn.execute(
                     text("ALTER TABLE interview_sessions ADD COLUMN account_id VARCHAR(36)")
                 )
+    _db_initialized = True
