@@ -22,6 +22,8 @@ def _create_engine():
     elif db_url.startswith("postgresql"):
         if "sslmode=" not in db_url and "localhost" not in db_url and "127.0.0.1" not in db_url:
             connect_args["sslmode"] = "require"
+        if "+psycopg2" not in db_url:
+            connect_args["prepare_threshold"] = None
         if os.environ.get("VERCEL"):
             kwargs["poolclass"] = NullPool
 
