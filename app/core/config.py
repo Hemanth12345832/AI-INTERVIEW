@@ -1,6 +1,7 @@
 from functools import lru_cache
 import os
 from pathlib import Path
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -45,6 +46,16 @@ class Settings(BaseSettings):
     default_question_count: int = 8
     max_followups_per_session: int = 2
     demo_mode: bool = False
+
+    @model_validator(mode="after")
+    def _adapt_for_vercel_serverless(self) -> "Settings":
+        """Ensure relative SQLite and upload paths use writable /tmp on Vercel even if .env was imported."""
+        if os.environ.get("VERCEL"):
+            if self.database_url in {"sqlite:///./preppulse.db", "sqlite:///preppulse.db"}:
+                self.database_url = "sqlite:////tmp/preppulse.db"
+            if not self.upload_dir.startswith("/tmp"):
+                self.upload_dir = "/tmp/uploads"
+        return self
 
     @property
     def max_upload_bytes(self) -> int:

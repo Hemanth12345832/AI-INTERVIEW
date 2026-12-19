@@ -24,9 +24,15 @@ STATIC_DIR = BASE_DIR / "static"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    init_db()
     settings = get_settings()
-    settings.upload_path.mkdir(parents=True, exist_ok=True)
+    try:
+        init_db()
+    except Exception as exc:
+        logger.error("Database initialization failed during startup: %s", exc)
+    try:
+        settings.upload_path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("Could not pre-create upload dir: %s", exc)
     logger.info("PrepPulse started (env=%s, demo_mode=%s)", settings.app_env, settings.demo_mode or not settings.is_groq_configured)
     yield
 
