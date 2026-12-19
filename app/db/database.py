@@ -1,6 +1,8 @@
 from collections.abc import Generator
+import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 
@@ -11,13 +13,22 @@ class Base(DeclarativeBase):
 
 def _create_engine():
     settings = get_settings()
-    connect_args = {}
-    if settings.database_url.startswith("sqlite"):
+    db_url = settings.database_url
+    connect_args: dict = {}
+    kwargs: dict = {"pool_pre_ping": True}
+
+    if db_url.startswith("sqlite"):
         connect_args = {"check_same_thread": False}
+    elif db_url.startswith("postgresql"):
+        if "sslmode=" not in db_url and "localhost" not in db_url and "127.0.0.1" not in db_url:
+            connect_args["sslmode"] = "require"
+        if os.environ.get("VERCEL"):
+            kwargs["poolclass"] = NullPool
+
     return create_engine(
-        settings.database_url,
+        db_url,
         connect_args=connect_args,
-        pool_pre_ping=True,
+        **kwargs,
     )
 
 

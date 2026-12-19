@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 import time
 from fastapi import Depends, FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -43,6 +44,17 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+_settings = get_settings()
+if _settings.allowed_origins.strip():
+    origins = [o.strip() for o in _settings.allowed_origins.split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 @app.middleware("http")

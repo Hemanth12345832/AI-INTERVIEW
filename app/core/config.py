@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     max_resume_chars: int = 12000
     min_resume_chars: int = 50
 
+    # CORS
+    allowed_origins: str = ""
+
     # Interview settings
     default_question_count: int = 8
     max_followups_per_session: int = 2
@@ -49,7 +52,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _adapt_for_vercel_serverless(self) -> "Settings":
-        """Ensure relative SQLite and upload paths use writable /tmp on Vercel even if .env was imported."""
+        """Normalize postgres:// URLs and ensure writable /tmp paths on Vercel."""
+        if self.database_url.startswith("postgres://"):
+            self.database_url = "postgresql://" + self.database_url[len("postgres://"):]
         if os.environ.get("VERCEL"):
             if self.database_url in {"sqlite:///./preppulse.db", "sqlite:///preppulse.db"}:
                 self.database_url = "sqlite:////tmp/preppulse.db"
