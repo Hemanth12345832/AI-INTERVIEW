@@ -340,13 +340,14 @@ def test_video_interview_question_answer_mapping_with_sync(client: TestClient, m
     q2 = sync_q2["question"]
     assert q2["question_id"] != q1["question_id"]
 
-    # Submit A1 under Q1 -> backend reuses Q2 (no duplicate sequence_number=2)
-    ans1 = client.post(
+    # Live sync auto-saved Q1's spoken answer when AI moved to Q2, so a duplicate manual POST is rejected (never overwrites)
+    assert sync_q2["transcript"][0]["answer_text"] == "I built TaskFlow."
+    assert sync_q2["transcript"][0]["answer_status"] == "saved"
+    dup_ans1 = client.post(
         f"/api/v1/sessions/{session_id}/answers",
-        json={"question_id": q1["question_id"], "answer_text": "Answer 1 for Q1"},
+        json={"question_id": q1["question_id"], "answer_text": "Attempted overwrite"},
     )
-    assert ans1.status_code == 200
-    assert ans1.json()["next_question"]["question_id"] == q2["question_id"]
+    assert dup_ans1.status_code == 400
 
     # Submit A2 under Q2 -> advances to Q3
     ans2 = client.post(
@@ -371,7 +372,7 @@ def test_video_interview_question_answer_mapping_with_sync(client: TestClient, m
     assert len(details) == 3
     assert [d["sequence_number"] for d in details] == [1, 2, 3]
     assert [d["answer_text"] for d in details] == [
-        "Answer 1 for Q1",
+        "I built TaskFlow.",
         "Answer 2 for Q2",
         "Answer 3 for Q3",
     ]
@@ -380,3 +381,102 @@ def test_video_interview_question_answer_mapping_with_sync(client: TestClient, m
         q2["question_id"],
         q3["question_id"],
     ]
+
+
+def test_video_interview_auto_five_question_transcript_and_complete(
+    client: TestClient, monkeypatch
+) -> None:
+    """Verify 5-question hands-free video interview captures, maps, displays, and evaluates all answers."""
+    from app.services.beyond_presence_service import BeyondPresenceClient, BeyondPresenceSession
+
+    fake_messages: list[dict] = [
+        {"sender": "ai", "message": "Tell me about yourself.", "sent_at": "2026-12-21T10:00:00Z"}
+    ]
+
+    monkeypatch.setattr(
+        BeyondPresenceClient,
+        "create_avatar_session",
+        lambda self, **kwargs: BeyondPresenceSession(
+            available=True,
+            session_id="agent-auto-5q",
+            embed_url="https://bey.chat/agent-auto-5q",
+            status="connected",
+            message="Ready",
+        ),
+    )
+    monkeypatch.setattr(
+        BeyondPresenceClient,
+        "get_conversation_messages",
+        lambda self, agent_id, conversation_id=None: ("conv-auto-5q", list(fake_messages)),
+    )
+
+    session_id = client.post(
+        "/api/v1/sessions",
+        json={"candidate_name": "Kiran Rao", "target_role": "Python Developer"},
+    ).json()["session_id"]
+
+    with SAMPLE_PDF.open("rb") as f:
+        assert (
+            client.post(
+                f"/api/v1/sessions/{session_id}/resume",
+                files={"file": ("fresher_python_developer.pdf", f, "application/pdf")},
+            ).status_code
+            == 200
+        )
+
+    start = client.post(f"/api/v1/sessions/{session_id}/start", json={"mode": "video"}).json()
+    q1_id = start["question"]["question_id"]
+
+    qa_pairs = [
+        ("Tell me about yourself.", "I am pursuing MCA with interest in AI and automation."),
+        ("Explain your experience with Python.", "I have intermediate Python experience building FastAPI projects."),
+        ("What are your strengths?", "My strengths are problem-solving and learning new technologies."),
+        ("Describe a challenging bug you fixed.", "I diagnosed an async race condition in our state sync logic."),
+        ("Where do you see yourself in two years?", "Growing into a strong backend and AI systems engineer."),
+    ]
+
+    # Candidate answers Q1, AI asks Q2..Q5
+    for idx in range(len(qa_pairs)):
+        _, ans_text = qa_pairs[idx]
+        fake_messages.append(
+            {
+                "sender": "user",
+                "message": ans_text,
+                "sent_at": f"2026-12-21T10:0{idx}:30Z",
+            }
+        )
+        sync_mid = client.get(f"/api/v1/sessions/{session_id}/video/sync").json()
+        assert len(sync_mid["transcript"]) == idx + 1
+        assert sync_mid["transcript"][idx]["answer_text"] == ans_text
+        if idx > 0:
+            # Previous answer must remain saved and unchanged
+            assert sync_mid["transcript"][idx - 1]["answer_text"] == qa_pairs[idx - 1][1]
+            assert sync_mid["transcript"][idx - 1]["answer_status"] == "saved"
+
+        if idx < len(qa_pairs) - 1:
+            next_q_text, _ = qa_pairs[idx + 1]
+            fake_messages.append(
+                {
+                    "sender": "ai",
+                    "message": next_q_text,
+                    "sent_at": f"2026-12-21T10:0{idx + 1}:00Z",
+                }
+            )
+            sync_next = client.get(f"/api/v1/sessions/{session_id}/video/sync").json()
+            assert len(sync_next["transcript"]) == idx + 2
+            assert sync_next["transcript"][idx]["answer_status"] == "saved"
+            assert sync_next["transcript"][idx]["answer_text"] == ans_text
+            assert sync_next["transcript"][idx + 1]["question_text"] == next_q_text
+            assert sync_next["transcript"][idx + 1]["answer_text"] is None
+
+    # End interview -> flushes and evaluates Q5 along with Q1..Q4
+    complete_resp = client.post(f"/api/v1/sessions/{session_id}/complete")
+    assert complete_resp.status_code == 200
+
+    report = client.get(f"/api/v1/sessions/{session_id}/report").json()
+    details = report["question_details"]
+    assert len(details) == 5
+    assert details[0]["question_id"] == q1_id
+    assert [d["sequence_number"] for d in details] == [1, 2, 3, 4, 5]
+    assert [d["answer_text"] for d in details] == [a for _, a in qa_pairs]
+    assert report["overall_score"] >= 0

@@ -13,6 +13,7 @@ from app.schemas.interview import (
     SubmitAnswerResponse,
     VideoAvatarState,
     VideoSyncResponse,
+    VideoTranscriptItem,
 )
 from app.services.beyond_presence_service import (
     BeyondPresenceClient,
@@ -470,8 +471,8 @@ def retry_video_connection(
     return video_state
 
 
-def _extract_ai_question_turns(messages: list[dict]) -> list[str]:
-    """Group chronological Beyond Presence messages into AI interviewer turns."""
+def _extract_conversation_turns(messages: list[dict]) -> list[dict[str, str]]:
+    """Group chronological Beyond Presence messages into paired (AI question, user answer) turns."""
     ordered = sorted(
         enumerate(messages),
         key=lambda item: (str(item[1].get("sent_at") or ""), item[0]),
@@ -483,14 +484,119 @@ def _extract_ai_question_turns(messages: list[dict]) -> list[str]:
         if not text:
             continue
         if sender in {"ai", "agent", "assistant"}:
-            if not turns or turns[-1]["has_user"]:
-                turns.append({"ai": [text], "has_user": False})
+            if not turns or turns[-1]["user"]:
+                turns.append({"ai": [text], "user": []})
             else:
                 turns[-1]["ai"].append(text)
         elif sender == "user":
             if turns:
-                turns[-1]["has_user"] = True
-    return [" ".join(t["ai"]).strip() for t in turns if t["ai"]]
+                turns[-1]["user"].append(text)
+    return [
+        {
+            "ai": " ".join(t["ai"]).strip(),
+            "user": " ".join(t["user"]).strip(),
+        }
+        for t in turns
+        if t["ai"]
+    ]
+
+
+def _extract_ai_question_turns(messages: list[dict]) -> list[str]:
+    """Group chronological Beyond Presence messages into AI interviewer turns."""
+    return [t["ai"] for t in _extract_conversation_turns(messages)]
+
+
+def _save_live_video_answer(
+    db: Session,
+    session: InterviewSession,
+    question: InterviewQuestion,
+    answer_text: str,
+    groq_service: GroqService | None = None,
+) -> bool:
+    """Persist a finalized spoken answer for a specific question without overwriting existing answers."""
+    clean_text = answer_text.strip()
+    if not clean_text or question.answer is not None:
+        return False
+
+    eval_json: dict | None = None
+    eval_status = "pending"
+    if groq_service is not None:
+        try:
+            evaluation = groq_service.evaluate_answer(
+                question=question.question_text,
+                category=question.category,
+                target_role=session.target_role,
+                answer=clean_text,
+                resume_summary=session.resume_summary or "",
+            )
+            eval_json = evaluation.model_dump()
+            eval_status = "completed"
+        except GroqServiceError as exc:
+            logger.warning("Live video answer evaluation deferred: %s", exc)
+            eval_status = "pending"
+
+    answer = InterviewAnswer(
+        session_id=session.id,
+        question_id=question.id,
+        answer_text=clean_text,
+        client_request_id=f"live-{session.id}-{question.id}",
+        evaluation_json=eval_json,
+        evaluation_status=eval_status,
+    )
+    db.add(answer)
+    return True
+
+
+def _build_video_transcript(
+    q_by_seq: dict[int, InterviewQuestion],
+    turns: list[dict[str, str]],
+    active_seq: int,
+    completed: bool = False,
+) -> tuple[list[VideoTranscriptItem], str]:
+    """Build ordered per-question transcript items and current interviewer state."""
+    items: list[VideoTranscriptItem] = []
+    for seq in sorted(q_by_seq.keys()):
+        q = q_by_seq[seq]
+        saved_ans = q.answer.answer_text if q.answer is not None else None
+        live_ans = turns[seq - 1]["user"].strip() if (1 <= seq <= len(turns)) else ""
+        if saved_ans:
+            ans_text = saved_ans
+            ans_status = "saved"
+        elif live_ans:
+            ans_text = live_ans
+            ans_status = "saved" if completed else ("transcribing" if seq == active_seq else "saved")
+        else:
+            ans_text = None
+            ans_status = "recording" if (seq == active_seq and not completed) else "waiting"
+
+        items.append(
+            VideoTranscriptItem(
+                question_id=q.id,
+                sequence_number=seq,
+                question_text=q.question_text,
+                category=q.category,
+                difficulty=q.difficulty,
+                is_followup=q.is_followup,
+                answer_text=ans_text,
+                answer_status=ans_status,
+            )
+        )
+
+    if completed:
+        state = "saved"
+    elif items:
+        last_status = items[-1].answer_status
+        if last_status == "transcribing":
+            state = "transcribing"
+        elif last_status == "saved":
+            state = "saved"
+        elif last_status == "recording":
+            state = "recording"
+        else:
+            state = "listening"
+    else:
+        state = "listening"
+    return items, state
 
 
 def _is_followup_question_text(text: str) -> bool:
@@ -512,11 +618,20 @@ def sync_video_question(
     db: Session,
     session: InterviewSession,
     settings: Settings,
+    groq_service: GroqService | None = None,
+    finalize_all: bool = False,
 ) -> VideoSyncResponse:
-    """Synchronize the active video interview question with Beyond Presence conversation state."""
+    """Synchronize active video interview questions and spoken answers with Beyond Presence."""
     ordered_questions = sorted(session.questions, key=lambda q: q.sequence_number)
+    q_by_seq: dict[int, InterviewQuestion] = {
+        q.sequence_number: q for q in ordered_questions
+    }
+
     if session.status == SessionStatus.COMPLETED.value:
         last_q = ordered_questions[-1] if ordered_questions else None
+        transcript, _ = _build_video_transcript(
+            q_by_seq, [], last_q.sequence_number if last_q else 1, completed=True
+        )
         return VideoSyncResponse(
             session_id=session.id,
             status=session.status,
@@ -527,6 +642,8 @@ def sync_video_question(
                 last_q.sequence_number if last_q else 1,
             ),
             completed=True,
+            interviewer_state="saved",
+            transcript=transcript,
         )
 
     video_meta = session.video_session_json or {}
@@ -534,17 +651,18 @@ def sync_video_question(
     if session.mode != "video" or not agent_id:
         unanswered = [q for q in ordered_questions if q.answer is None]
         current_q = unanswered[0] if unanswered else (ordered_questions[-1] if ordered_questions else None)
+        active_seq = current_q.sequence_number if current_q else 1
+        transcript, state = _build_video_transcript(q_by_seq, [], active_seq, completed=False)
         return VideoSyncResponse(
             session_id=session.id,
             status=session.status,
             question=_to_question_out(current_q) if current_q else None,
-            question_number=current_q.sequence_number if current_q else 1,
-            total_questions=max(
-                session.planned_question_count,
-                current_q.sequence_number if current_q else 1,
-            ),
+            question_number=active_seq,
+            total_questions=max(session.planned_question_count, active_seq),
             synced_from_live=False,
             completed=False,
+            interviewer_state=state,
+            transcript=transcript,
         )
 
     cached_conv_id = video_meta.get("conversation_id")
@@ -558,16 +676,14 @@ def sync_video_question(
         session.video_session_json = {**video_meta, "conversation_id": conv_id}
         dirty = True
 
-    turns = _extract_ai_question_turns(messages)
-    if len(turns) >= 2:
-        q_by_seq: dict[int, InterviewQuestion] = {
-            q.sequence_number: q for q in ordered_questions
-        }
-        highest_live_seq = 1
-        newly_added: list[InterviewQuestion] = []
+    turns = _extract_conversation_turns(messages)
+    newly_added: list[InterviewQuestion] = []
+    highest_live_seq = 1
 
+    # Sync any live AI questions for seq >= 2
+    if len(turns) >= 2:
         for seq in range(2, len(turns) + 1):
-            ai_text = turns[seq - 1].strip()
+            ai_text = turns[seq - 1]["ai"].strip()
             if not ai_text:
                 continue
             if seq > session.planned_question_count and "?" not in ai_text:
@@ -605,42 +721,50 @@ def sync_video_question(
                     existing_q.question_text = ai_text
                     dirty = True
 
-        if dirty:
-            db.commit()
-            for q in newly_added:
-                db.refresh(q)
+    # Commit newly created questions first so their IDs exist before attaching answers
+    if dirty:
+        db.commit()
+        for q in newly_added:
+            db.refresh(q)
+        dirty = False
 
-        target_seq = max(max(q_by_seq.keys(), default=1), highest_live_seq)
-        current_q = q_by_seq.get(target_seq) or (ordered_questions[-1] if ordered_questions else None)
-        return VideoSyncResponse(
-            session_id=session.id,
-            status=session.status,
-            question=_to_question_out(current_q) if current_q else None,
-            question_number=current_q.sequence_number if current_q else 1,
-            total_questions=max(
-                session.planned_question_count,
-                current_q.sequence_number if current_q else 1,
-            ),
-            conversation_id=conv_id,
-            synced_from_live=highest_live_seq >= 2,
-            completed=False,
-        )
+    # Persist finalized spoken answers:
+    # - Any turn strictly before the latest AI turn is complete and can be saved immediately.
+    # - On finalize_all=True (End Interview), also save the final active turn's answer.
+    last_turn_to_save = len(turns) if finalize_all else max(0, len(turns) - 1)
+    for seq in range(1, last_turn_to_save + 1):
+        target_q = q_by_seq.get(seq)
+        user_text = turns[seq - 1]["user"].strip()
+        if target_q and user_text and target_q.answer is None:
+            if _save_live_video_answer(db, session, target_q, user_text, groq_service=groq_service):
+                dirty = True
 
     if dirty:
         db.commit()
+        db.refresh(session)
+        ordered_questions = sorted(session.questions, key=lambda q: q.sequence_number)
+        q_by_seq = {q.sequence_number: q for q in ordered_questions}
 
-    unanswered = [q for q in ordered_questions if q.answer is None]
-    current_q = unanswered[0] if unanswered else (ordered_questions[-1] if ordered_questions else None)
+    if len(turns) >= 2:
+        target_seq = max(max(q_by_seq.keys(), default=1), highest_live_seq)
+        current_q = q_by_seq.get(target_seq) or (ordered_questions[-1] if ordered_questions else None)
+    else:
+        unanswered = [q for q in ordered_questions if q.answer is None]
+        current_q = unanswered[0] if unanswered else (ordered_questions[-1] if ordered_questions else None)
+
+    active_seq = current_q.sequence_number if current_q else 1
+    transcript, state = _build_video_transcript(
+        q_by_seq, turns, active_seq, completed=finalize_all
+    )
     return VideoSyncResponse(
         session_id=session.id,
         status=session.status,
         question=_to_question_out(current_q) if current_q else None,
-        question_number=current_q.sequence_number if current_q else 1,
-        total_questions=max(
-            session.planned_question_count,
-            current_q.sequence_number if current_q else 1,
-        ),
+        question_number=active_seq,
+        total_questions=max(session.planned_question_count, active_seq),
         conversation_id=conv_id,
-        synced_from_live=False,
+        synced_from_live=highest_live_seq >= 2 or any(t["user"] for t in turns),
         completed=False,
+        interviewer_state=state,
+        transcript=transcript,
     )

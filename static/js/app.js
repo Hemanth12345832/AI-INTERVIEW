@@ -16,13 +16,11 @@
   let currentQuestionText = "";
   let currentQuestionNumber = 0;
   let answersByQuestionId = {};
+  let videoTranscriptItems = [];
+  let lastRenderedTranscriptKey = "";
   let currentProfile = null;
   let selectedFile = null;
   let currentMode = "text";
-  let mediaRecorder = null;
-  let audioChunks = [];
-  let isRecording = false;
-  let isTranscribing = false;
   let videoSyncTimer = null;
   let videoSyncInFlight = false;
   let videoSyncSeq = 0;
@@ -47,12 +45,115 @@
 
   function resetAnswerState() {
     answersByQuestionId = {};
+    videoTranscriptItems = [];
+    lastRenderedTranscriptKey = "";
     currentQuestionId = null;
     currentQuestionText = "";
     currentQuestionNumber = 0;
-    isRecording = false;
-    isTranscribing = false;
     isSubmittingAnswer = false;
+  }
+
+  function updateVideoAutoStatus(state) {
+    const dot = document.getElementById("video-status-dot");
+    const label = document.getElementById("video-status-label");
+    if (!dot || !label) return;
+    dot.className = "video-status-dot";
+    const map = {
+      listening: { text: "Listening to interviewer...", cls: "" },
+      recording: { text: "Recording your answer...", cls: "recording" },
+      transcribing: { text: "Transcribing your response...", cls: "transcribing" },
+      saved: { text: "Answer saved.", cls: "saved" },
+    };
+    const info = map[state] || map.listening;
+    if (info.cls) dot.classList.add(info.cls);
+    label.textContent = info.text;
+  }
+
+  function renderVideoTranscript(items, activeQuestionId) {
+    const listEl = document.getElementById("video-qa-list");
+    if (!listEl || !Array.isArray(items) || !items.length) return;
+
+    const key = items
+      .map((i) => `${i.question_id}|${i.sequence_number}|${i.question_text}|${i.answer_text || ""}|${i.answer_status}`)
+      .join("||");
+    if (key === lastRenderedTranscriptKey) return;
+    lastRenderedTranscriptKey = key;
+
+    const nearBottom =
+      listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;
+
+    listEl.innerHTML = "";
+    items.forEach((item) => {
+      // Keep independent per-question answer map updated without overwriting submitted answers
+      const existing = answersByQuestionId[item.question_id];
+      if (!existing || !existing.submitted) {
+        answersByQuestionId[item.question_id] = {
+          questionId: item.question_id,
+          questionNumber: item.sequence_number,
+          text: item.answer_text || "",
+          submitted: item.answer_status === "saved",
+        };
+      }
+
+      const card = document.createElement("div");
+      const isCurrent = item.question_id === activeQuestionId;
+      card.className = "video-qa-card";
+      if (isCurrent) card.classList.add("active");
+      if (item.answer_status === "saved") card.classList.add("saved");
+
+      const qLabel = document.createElement("div");
+      qLabel.className = "video-qa-label";
+      qLabel.textContent = `QUESTION ${item.sequence_number}${item.is_followup ? " · FOLLOW-UP" : ""}`;
+      card.appendChild(qLabel);
+
+      const qText = document.createElement("p");
+      qText.className = "video-qa-q";
+      qText.textContent = item.question_text;
+      card.appendChild(qText);
+
+      const ansWrap = document.createElement("div");
+      ansWrap.className = "video-qa-answer-wrap";
+
+      const ansLabel = document.createElement("div");
+      ansLabel.className = "video-qa-label";
+      ansLabel.textContent = `ANSWER ${item.sequence_number}`;
+
+      const badge = document.createElement("span");
+      badge.className = "video-qa-badge";
+      if (item.answer_status === "saved") {
+        badge.classList.add("saved");
+        badge.textContent = "Saved";
+      } else if (item.answer_status === "transcribing") {
+        badge.classList.add("transcribing");
+        badge.textContent = "Transcribing...";
+      } else if (item.answer_status === "recording") {
+        badge.classList.add("recording");
+        badge.textContent = "Recording...";
+      } else {
+        badge.textContent = "Listening";
+      }
+      ansLabel.appendChild(badge);
+      ansWrap.appendChild(ansLabel);
+
+      const ansText = document.createElement("p");
+      ansText.className = "video-qa-a";
+      if (item.answer_text && item.answer_text.trim()) {
+        ansText.textContent = item.answer_text;
+      } else {
+        ansText.classList.add("muted");
+        ansText.textContent =
+          item.answer_status === "recording"
+            ? "Waiting for your spoken response..."
+            : "Listening to interviewer...";
+      }
+      ansWrap.appendChild(ansText);
+      card.appendChild(ansWrap);
+      listEl.appendChild(card);
+    });
+
+    if (nearBottom) {
+      listEl.scrollTop = listEl.scrollHeight;
+    }
   }
 
   function updateTabSwitchBadge() {
@@ -386,9 +487,6 @@
       currentMode !== "video" ||
       !sessionId ||
       videoSyncInFlight ||
-      isSubmittingAnswer ||
-      isRecording ||
-      isTranscribing ||
       isEndingInterview ||
       screens.interview.classList.contains("hidden")
     ) {
@@ -403,9 +501,6 @@
         reqSeq !== videoSyncSeq ||
         reqSessionId !== sessionId ||
         currentMode !== "video" ||
-        isSubmittingAnswer ||
-        isRecording ||
-        isTranscribing ||
         isEndingInterview
       ) {
         return;
@@ -424,8 +519,18 @@
           renderQuestion(data.question, data.question_number, data.total_questions);
         }
       }
+      if (Array.isArray(data.transcript) && data.transcript.length) {
+        videoTranscriptItems = data.transcript;
+        renderVideoTranscript(
+          data.transcript,
+          (data.question && data.question.question_id) || currentQuestionId
+        );
+      }
+      if (data.interviewer_state) {
+        updateVideoAutoStatus(data.interviewer_state);
+      }
     } catch (_) {
-      // Non-blocking background sync; keep current question visible on transient errors
+      // Non-blocking background sync; keep current questions and answers visible on transient errors
     } finally {
       videoSyncInFlight = false;
     }
@@ -434,7 +539,7 @@
   function startVideoQuestionSync() {
     stopVideoQuestionSync();
     syncVideoQuestion();
-    videoSyncTimer = window.setInterval(syncVideoQuestion, 2500);
+    videoSyncTimer = window.setInterval(syncVideoQuestion, 2000);
   }
 
   window.addEventListener("beforeunload", stopVideoQuestionSync);
@@ -555,15 +660,6 @@
   }
 
   function stopMediaStreams() {
-    if (mediaRecorder) {
-      try {
-        if (mediaRecorder.state === "recording") {
-          mediaRecorder.onstop = null;
-          mediaRecorder.stop();
-        }
-      } catch (_) {}
-      mediaRecorder = null;
-    }
     if (activeMediaStream) {
       try {
         activeMediaStream.getTracks().forEach((t) => t.stop());
@@ -611,12 +707,17 @@
     const videoLayout = document.getElementById("video-room-layout");
     const videoBottom = document.getElementById("video-bottom-controls");
     const textBox = document.getElementById("text-question-box");
+    const formAnswer = document.getElementById("form-answer");
+    const lastFbBox = document.getElementById("last-feedback-box");
 
     if (mode === "video") {
       videoLayout.classList.remove("hidden");
       videoBottom.classList.remove("hidden");
       textBox.classList.add("hidden");
+      formAnswer.classList.add("hidden");
+      lastFbBox.classList.add("hidden");
       document.body.classList.add("video-fullscreen-active");
+      updateVideoAutoStatus("listening");
       renderVideoAvatarState(videoAvatar);
       enableInterviewGuards();
       startVideoQuestionSync();
@@ -629,6 +730,36 @@
       videoLayout.classList.add("hidden");
       videoBottom.classList.add("hidden");
       textBox.classList.remove("hidden");
+      formAnswer.classList.remove("hidden");
+    }
+  }
+
+  async function requestMicPermissionPreview() {
+    const badge = document.getElementById("video-mic-permission-badge");
+    const statusText = document.getElementById("mic-status-text");
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (badge) badge.textContent = "Mic Unsupported";
+      if (statusText) {
+        statusText.textContent =
+          "Microphone access is not supported in this browser. Switch to Text Mode to continue.";
+      }
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Release immediately so the Beyond Presence iframe gets exclusive echo-cancelled mic access
+      stream.getTracks().forEach((t) => t.stop());
+      if (badge) badge.textContent = "Hands-free Mic Ready";
+      if (statusText) {
+        statusText.textContent =
+          "Speak naturally — your answers are captured and transcribed automatically under each question.";
+      }
+    } catch (_) {
+      if (badge) badge.textContent = "Mic Permission Needed";
+      if (statusText) {
+        statusText.textContent =
+          "Microphone permission was denied. Allow microphone access in your browser or switch to Text Mode.";
+      }
     }
   }
 
@@ -670,6 +801,7 @@
     if (selected === "video") {
       // Request fullscreen directly within the click gesture so browsers allow it
       enterBrowserFullscreen();
+      requestMicPermissionPreview();
     }
     try {
       await startOrResumeInterview(selected);
@@ -690,92 +822,12 @@
     showAlert("Switched to Text Interview mode. Your progress is preserved.", "info");
   });
 
-  // Video Mode: Browser TTS + Microphone Recording -> Groq Whisper
+  // Video Mode: Browser TTS helper (manual replay only)
   document.getElementById("btn-toggle-tts").addEventListener("click", () => {
     if (!("speechSynthesis" in window) || !currentQuestionText) return;
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(currentQuestionText);
     window.speechSynthesis.speak(utter);
-  });
-
-  const micBtn = document.getElementById("btn-mic-record");
-  const micStatus = document.getElementById("mic-status-text");
-  micBtn.addEventListener("click", async () => {
-    if (mediaRecorder && mediaRecorder.state === "recording") {
-      mediaRecorder.stop();
-      isRecording = false;
-      isTranscribing = true;
-      micBtn.textContent = "Transcribing...";
-      micBtn.disabled = true;
-      return;
-    }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showAlert("Microphone access is not supported in this browser. Please type your answer.");
-      return;
-    }
-    const recordingQuestionId = currentQuestionId;
-    const recordingQuestionNumber = currentQuestionNumber;
-    const recordingSessionId = sessionId;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      activeMediaStream = stream;
-      audioChunks = [];
-      mediaRecorder = new MediaRecorder(stream);
-      isRecording = true;
-      mediaRecorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) audioChunks.push(ev.data);
-      };
-      mediaRecorder.onstop = async () => {
-        isRecording = false;
-        isTranscribing = true;
-        stream.getTracks().forEach((t) => t.stop());
-        if (activeMediaStream === stream) activeMediaStream = null;
-        const blob = new Blob(audioChunks, { type: "audio/webm" });
-        const formData = new FormData();
-        formData.append("audio", blob, "answer.webm");
-        try {
-          const res = await apiFetch(`/api/v1/sessions/${recordingSessionId}/transcribe`, {
-            method: "POST",
-            body: formData,
-          });
-          if (recordingSessionId !== sessionId) return;
-          const existing = answersByQuestionId[recordingQuestionId] || {
-            questionId: recordingQuestionId,
-            questionNumber: recordingQuestionNumber,
-            text: "",
-            submitted: false,
-          };
-          if (!existing.submitted) {
-            const updatedText = (existing.text ? existing.text + " " : "") + res.transcript;
-            answersByQuestionId[recordingQuestionId] = {
-              ...existing,
-              text: updatedText,
-            };
-            if (currentQuestionId === recordingQuestionId) {
-              const area = document.getElementById("answer-textarea");
-              area.value = updatedText;
-              document.getElementById("answer-char-count").textContent =
-                `${updatedText.length} characters`;
-            }
-          }
-          micStatus.textContent = "Speech captured. Review your response and click Submit Answer.";
-        } catch (err) {
-          showAlert(err.message);
-          micStatus.textContent = "Transcription failed—you can type your answer below.";
-        } finally {
-          isTranscribing = false;
-          micBtn.textContent = "Record Spoken Answer";
-          micBtn.disabled = false;
-        }
-      };
-      mediaRecorder.start();
-      micBtn.textContent = "Stop Recording";
-      micStatus.textContent = "Recording... Click Stop Recording when finished.";
-    } catch (err) {
-      isRecording = false;
-      isTranscribing = false;
-      showAlert("Microphone permission denied. You can continue by typing your answer.");
-    }
   });
 
   // Screen 5: Interview Room
@@ -785,7 +837,7 @@
     const isSameQuestion = currentQuestionId === q.question_id;
 
     // Persist any unsaved draft for the outgoing question without overwriting submitted answers
-    if (currentQuestionId && !isSameQuestion) {
+    if (currentQuestionId && !isSameQuestion && currentMode === "text") {
       const prevRecord = answersByQuestionId[currentQuestionId];
       if (!prevRecord || !prevRecord.submitted) {
         answersByQuestionId[currentQuestionId] = {
@@ -809,22 +861,45 @@
 
     document.getElementById("current-question-text").textContent = q.text;
     document.getElementById("current-question-reason").textContent = q.reason || "";
-    document.getElementById("video-question-text").textContent = q.text;
-    document.getElementById("video-question-reason").textContent = q.reason || "";
-    document.getElementById("video-q-meta").textContent = `Question ${num} of ${total} (${remaining} remaining)`;
+    const videoQText = document.getElementById("video-question-text");
+    const videoQReason = document.getElementById("video-question-reason");
+    const videoQMeta = document.getElementById("video-q-meta");
+    if (videoQText) videoQText.textContent = q.text;
+    if (videoQReason) videoQReason.textContent = q.reason || "";
+    if (videoQMeta) videoQMeta.textContent = `Question ${num} of ${total} (${remaining} remaining)`;
 
-    if (!isSameQuestion) {
-      const activeRecord = answersByQuestionId[q.question_id];
-      const nextValue = activeRecord ? activeRecord.text : "";
-      answerAreaEl.value = nextValue;
-      charCountEl.textContent = `${nextValue.length} characters`;
-    } else if (!answersByQuestionId[q.question_id]) {
-      answersByQuestionId[q.question_id] = {
-        questionId: q.question_id,
-        questionNumber: num,
-        text: answerAreaEl.value,
-        submitted: false,
-      };
+    if (currentMode === "video" && !videoTranscriptItems.length) {
+      renderVideoTranscript(
+        [
+          {
+            question_id: q.question_id,
+            sequence_number: num,
+            question_text: q.text,
+            category: q.category,
+            difficulty: q.difficulty,
+            is_followup: !!q.is_followup,
+            answer_text: null,
+            answer_status: "recording",
+          },
+        ],
+        q.question_id
+      );
+    }
+
+    if (currentMode === "text") {
+      if (!isSameQuestion) {
+        const activeRecord = answersByQuestionId[q.question_id];
+        const nextValue = activeRecord ? activeRecord.text : "";
+        answerAreaEl.value = nextValue;
+        charCountEl.textContent = `${nextValue.length} characters`;
+      } else if (!answersByQuestionId[q.question_id]) {
+        answersByQuestionId[q.question_id] = {
+          questionId: q.question_id,
+          questionNumber: num,
+          text: answerAreaEl.value,
+          submitted: false,
+        };
+      }
     }
   }
 
@@ -914,11 +989,18 @@
     isEndingInterview = true;
     const btn = document.getElementById("btn-end-early");
     btn.disabled = true;
+    btn.textContent = "Finalizing...";
+    if (currentMode === "video") {
+      updateVideoAutoStatus("transcribing");
+    }
     try {
       stopVideoQuestionSync();
       stopMediaStreams();
       disableInterviewGuards();
       await apiFetch(`/api/v1/sessions/${sessionId}/complete`, { method: "POST" });
+      if (currentMode === "video") {
+        updateVideoAutoStatus("saved");
+      }
       document.body.classList.remove("video-fullscreen-active");
       exitBrowserFullscreen();
       await loadReport();
@@ -927,6 +1009,7 @@
     } finally {
       isEndingInterview = false;
       btn.disabled = false;
+      btn.textContent = "End Interview";
     }
   });
 

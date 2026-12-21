@@ -245,23 +245,37 @@
         </div>
       </div>
 
-      <!-- RIGHT AREA: Question & Progress -->
-      <div>
-        <div class="question-box" style="margin-bottom:0; height:100%;">
-          <div class="small muted" style="margin-bottom:6px;" id="video-q-meta">Current Question</div>
-          <h2 id="video-question-text" style="margin-top:0;">Loading question...</h2>
-          <p id="video-question-reason" class="muted small" style="margin-bottom:0;"></p>
+      <!-- RIGHT AREA: Live Questions & Answers Transcript -->
+      <div class="video-qa-panel" id="video-qa-panel">
+        <div class="video-qa-header">
+          <div>
+            <div class="small muted" id="video-q-meta">Current Question</div>
+            <strong style="font-size:0.95rem;">Live Interview Transcript</strong>
+          </div>
+          <div id="video-auto-status" class="video-auto-status" aria-live="polite">
+            <span id="video-status-dot" class="video-status-dot"></span>
+            <span id="video-status-label">Listening to interviewer...</span>
+          </div>
+        </div>
+        <div id="video-qa-list" class="video-qa-list" role="log" aria-live="polite">
+          <div class="video-qa-card active">
+            <div class="video-qa-label">QUESTION 1</div>
+            <p id="video-question-text" class="video-qa-q">Loading question...</p>
+            <p id="video-question-reason" class="muted small" style="margin:0 0 8px;"></p>
+            <div class="video-qa-answer-wrap">
+              <div class="video-qa-label">ANSWER 1</div>
+              <p class="video-qa-a muted">Listening to interviewer...</p>
+            </div>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- Video Bottom Controls: Mic Record + Transcribe + Text Fallback -->
+    <!-- Video Mode Status Bar (hands-free; manual recording removed) -->
     <div id="video-bottom-controls" class="video-bottom-bar hidden">
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-        <button id="btn-mic-record" class="btn btn-primary btn-sm" type="button">
-          Record Spoken Answer
-        </button>
-        <span id="mic-status-text" class="muted small">Speak your answer or type below</span>
+        <span id="video-mic-permission-badge" class="pill">Hands-free Voice Mode</span>
+        <span id="mic-status-text" class="muted small">Speak naturally — your answers are captured and transcribed automatically under each question.</span>
       </div>
       <button id="btn-fallback-text" class="btn btn-secondary btn-sm" type="button">
         Switch to Text Mode

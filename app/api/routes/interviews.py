@@ -119,8 +119,18 @@ def submit_answer_endpoint(
 def complete_interview_endpoint(
     session: InterviewSession = Depends(get_session_or_404),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    groq_service: GroqService = Depends(get_groq_service),
 ) -> CompleteInterviewResponse:
     try:
+        if session.mode == "video" and session.status == SessionStatus.IN_PROGRESS.value:
+            sync_video_question(
+                db=db,
+                session=session,
+                settings=settings,
+                groq_service=groq_service,
+                finalize_all=True,
+            )
         updated = complete_interview(db, session)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -147,8 +157,9 @@ def sync_video_endpoint(
     session: InterviewSession = Depends(get_session_or_404),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    groq_service: GroqService = Depends(get_groq_service),
 ) -> VideoSyncResponse:
-    return sync_video_question(db, session, settings)
+    return sync_video_question(db, session, settings, groq_service=groq_service)
 
 
 @router.post("/{session_id}/transcribe")

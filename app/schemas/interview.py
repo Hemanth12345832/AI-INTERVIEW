@@ -38,6 +38,17 @@ class VideoAvatarState(BaseModel):
     message: str = ""
 
 
+class VideoTranscriptItem(BaseModel):
+    question_id: str
+    sequence_number: int
+    question_text: str
+    category: str
+    difficulty: str = "medium"
+    is_followup: bool = False
+    answer_text: str | None = None
+    answer_status: Literal["waiting", "recording", "transcribing", "saved"] = "waiting"
+
+
 class VideoSyncResponse(BaseModel):
     session_id: str
     status: str
@@ -47,6 +58,8 @@ class VideoSyncResponse(BaseModel):
     conversation_id: str | None = None
     synced_from_live: bool = False
     completed: bool = False
+    interviewer_state: Literal["listening", "recording", "transcribing", "saved"] = "listening"
+    transcript: list[VideoTranscriptItem] = Field(default_factory=list)
 
 
 class StartInterviewResponse(BaseModel):
