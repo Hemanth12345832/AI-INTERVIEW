@@ -38,6 +38,17 @@ class VideoAvatarState(BaseModel):
     message: str = ""
 
 
+class VideoSyncResponse(BaseModel):
+    session_id: str
+    status: str
+    question: QuestionOut | None = None
+    question_number: int = 1
+    total_questions: int = 8
+    conversation_id: str | None = None
+    synced_from_live: bool = False
+    completed: bool = False
+
+
 class StartInterviewResponse(BaseModel):
     session_id: str
     status: str

@@ -14,11 +14,56 @@
 
   let currentQuestionId = null;
   let currentQuestionText = "";
+  let currentQuestionNumber = 0;
+  let answersByQuestionId = {};
   let currentProfile = null;
   let selectedFile = null;
   let currentMode = "text";
   let mediaRecorder = null;
   let audioChunks = [];
+  let isRecording = false;
+  let isTranscribing = false;
+  let videoSyncTimer = null;
+  let videoSyncInFlight = false;
+  let videoSyncSeq = 0;
+  let isSubmittingAnswer = false;
+  let activeMediaStream = null;
+  let interviewGuardActive = false;
+  let isEndingInterview = false;
+  let tabSwitchCount = 0;
+  let wasTabHidden = false;
+  let activeWarningType = null;
+
+  const guardModal = document.getElementById("interview-guard-modal");
+  const guardMessage = document.getElementById("guard-modal-message");
+  const guardExtra = document.getElementById("guard-modal-extra");
+  const returnInterviewBtn = document.getElementById("btn-return-interview");
+  const tabSwitchPill = document.getElementById("tab-switch-pill");
+
+  const FULLSCREEN_EXIT_MSG =
+    "Please remain in fullscreen mode until your interview is completed.";
+  const TAB_SWITCH_MSG =
+    "Please do not switch tabs or leave the interview window during your interview.";
+
+  function resetAnswerState() {
+    answersByQuestionId = {};
+    currentQuestionId = null;
+    currentQuestionText = "";
+    currentQuestionNumber = 0;
+    isRecording = false;
+    isTranscribing = false;
+    isSubmittingAnswer = false;
+  }
+
+  function updateTabSwitchBadge() {
+    if (!tabSwitchPill) return;
+    if (tabSwitchCount > 0 && interviewGuardActive) {
+      tabSwitchPill.textContent = `Tab switches: ${tabSwitchCount}`;
+      tabSwitchPill.classList.remove("hidden");
+    } else {
+      tabSwitchPill.classList.add("hidden");
+    }
+  }
 
   const screens = {
     details: document.getElementById("screen-details"),
@@ -329,6 +374,238 @@
     }
   }
 
+  function stopVideoQuestionSync() {
+    if (videoSyncTimer !== null) {
+      clearInterval(videoSyncTimer);
+      videoSyncTimer = null;
+    }
+  }
+
+  async function syncVideoQuestion() {
+    if (
+      currentMode !== "video" ||
+      !sessionId ||
+      videoSyncInFlight ||
+      isSubmittingAnswer ||
+      isRecording ||
+      isTranscribing ||
+      isEndingInterview ||
+      screens.interview.classList.contains("hidden")
+    ) {
+      return;
+    }
+    const reqSeq = ++videoSyncSeq;
+    const reqSessionId = sessionId;
+    videoSyncInFlight = true;
+    try {
+      const data = await apiFetch(`/api/v1/sessions/${reqSessionId}/video/sync`);
+      if (
+        reqSeq !== videoSyncSeq ||
+        reqSessionId !== sessionId ||
+        currentMode !== "video" ||
+        isSubmittingAnswer ||
+        isRecording ||
+        isTranscribing ||
+        isEndingInterview
+      ) {
+        return;
+      }
+      if (data.completed || data.status === "completed") {
+        stopVideoQuestionSync();
+        await loadReport();
+        return;
+      }
+      if (data.question && data.question_number >= currentQuestionNumber) {
+        const hasChanged =
+          data.question.question_id !== currentQuestionId ||
+          data.question.text !== currentQuestionText ||
+          data.question_number !== currentQuestionNumber;
+        if (hasChanged) {
+          renderQuestion(data.question, data.question_number, data.total_questions);
+        }
+      }
+    } catch (_) {
+      // Non-blocking background sync; keep current question visible on transient errors
+    } finally {
+      videoSyncInFlight = false;
+    }
+  }
+
+  function startVideoQuestionSync() {
+    stopVideoQuestionSync();
+    syncVideoQuestion();
+    videoSyncTimer = window.setInterval(syncVideoQuestion, 2500);
+  }
+
+  window.addEventListener("beforeunload", stopVideoQuestionSync);
+
+  function getFullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function enterBrowserFullscreen() {
+    const el = document.documentElement;
+    if (getFullscreenElement()) return;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (typeof req === "function") {
+      try {
+        const res = req.call(el);
+        if (res && typeof res.catch === "function") res.catch(() => {});
+      } catch (_) {}
+    }
+  }
+
+  function exitBrowserFullscreen() {
+    if (!getFullscreenElement()) return;
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (typeof exit === "function") {
+      try {
+        const res = exit.call(document);
+        if (res && typeof res.catch === "function") res.catch(() => {});
+      } catch (_) {}
+    }
+  }
+
+  function showGuardWarning(message, type = "fullscreen", extraMessage = "") {
+    if (!guardModal || !guardMessage) return;
+    activeWarningType = type;
+    guardMessage.textContent = message;
+    if (guardExtra) {
+      if (extraMessage) {
+        guardExtra.textContent = extraMessage;
+        guardExtra.classList.remove("hidden");
+      } else {
+        guardExtra.textContent = "";
+        guardExtra.classList.add("hidden");
+      }
+    }
+    if (returnInterviewBtn) {
+      returnInterviewBtn.textContent =
+        type === "fullscreen" ? "Return to Fullscreen" : "Return to Interview";
+    }
+    guardModal.classList.remove("hidden");
+  }
+
+  function hideGuardWarning() {
+    if (!guardModal) return;
+    activeWarningType = null;
+    if (guardExtra) {
+      guardExtra.textContent = "";
+      guardExtra.classList.add("hidden");
+    }
+    guardModal.classList.add("hidden");
+  }
+
+  function handleBeforeUnload(e) {
+    if (!interviewGuardActive || isEndingInterview) return;
+    e.preventDefault();
+    e.returnValue = "";
+    return "";
+  }
+
+  function handleFullscreenChange() {
+    if (!interviewGuardActive || isEndingInterview || currentMode !== "video") return;
+    if (!getFullscreenElement()) {
+      // Show warning with button; browsers require a user gesture to re-enter fullscreen
+      showGuardWarning(FULLSCREEN_EXIT_MSG, "fullscreen");
+    } else if (activeWarningType === "fullscreen") {
+      hideGuardWarning();
+    }
+  }
+
+  function handleVisibilityChange() {
+    if (!interviewGuardActive || isEndingInterview || currentMode !== "video") return;
+    if (document.hidden) {
+      if (!wasTabHidden) {
+        wasTabHidden = true;
+        tabSwitchCount += 1;
+        updateTabSwitchBadge();
+      }
+      const extraMsg =
+        tabSwitchCount >= 2
+          ? `Repeated tab switching detected (${tabSwitchCount} times). Please stay on this interview window.`
+          : "";
+      showGuardWarning(TAB_SWITCH_MSG, "tab", extraMsg);
+    } else {
+      wasTabHidden = false;
+    }
+  }
+
+  function enableInterviewGuards() {
+    if (interviewGuardActive) return;
+    interviewGuardActive = true;
+    isEndingInterview = false;
+    wasTabHidden = false;
+    updateTabSwitchBadge();
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+  }
+
+  function disableInterviewGuards() {
+    interviewGuardActive = false;
+    wasTabHidden = false;
+    hideGuardWarning();
+    updateTabSwitchBadge();
+    window.removeEventListener("beforeunload", handleBeforeUnload);
+    document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }
+
+  function stopMediaStreams() {
+    if (mediaRecorder) {
+      try {
+        if (mediaRecorder.state === "recording") {
+          mediaRecorder.onstop = null;
+          mediaRecorder.stop();
+        }
+      } catch (_) {}
+      mediaRecorder = null;
+    }
+    if (activeMediaStream) {
+      try {
+        activeMediaStream.getTracks().forEach((t) => t.stop());
+      } catch (_) {}
+      activeMediaStream = null;
+    }
+    if ("speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+    const avatarBody = document.getElementById("video-avatar-body");
+    if (avatarBody) {
+      const iframe = avatarBody.querySelector("iframe");
+      if (iframe) {
+        iframe.src = "about:blank";
+        iframe.remove();
+      }
+    }
+  }
+
+  function cleanupInterviewExit() {
+    stopVideoQuestionSync();
+    disableInterviewGuards();
+    tabSwitchCount = 0;
+    wasTabHidden = false;
+    updateTabSwitchBadge();
+    stopMediaStreams();
+    document.body.classList.remove("video-fullscreen-active");
+    exitBrowserFullscreen();
+  }
+
+  if (returnInterviewBtn) {
+    returnInterviewBtn.addEventListener("click", () => {
+      hideGuardWarning();
+      if (currentMode === "video" && interviewGuardActive && !isEndingInterview) {
+        document.body.classList.add("video-fullscreen-active");
+        enterBrowserFullscreen();
+      }
+    });
+  }
+
   function applyInterviewModeUI(mode, videoAvatar) {
     currentMode = mode;
     const videoLayout = document.getElementById("video-room-layout");
@@ -339,8 +616,16 @@
       videoLayout.classList.remove("hidden");
       videoBottom.classList.remove("hidden");
       textBox.classList.add("hidden");
+      document.body.classList.add("video-fullscreen-active");
       renderVideoAvatarState(videoAvatar);
+      enableInterviewGuards();
+      startVideoQuestionSync();
     } else {
+      stopVideoQuestionSync();
+      disableInterviewGuards();
+      stopMediaStreams();
+      document.body.classList.remove("video-fullscreen-active");
+      exitBrowserFullscreen();
       videoLayout.classList.add("hidden");
       videoBottom.classList.add("hidden");
       textBox.classList.remove("hidden");
@@ -380,9 +665,20 @@
     const selected = document.querySelector('input[name="interview_mode"]:checked').value;
     const btn = document.getElementById("btn-start-interview");
     btn.disabled = true;
+    tabSwitchCount = 0;
+    wasTabHidden = false;
+    if (selected === "video") {
+      // Request fullscreen directly within the click gesture so browsers allow it
+      enterBrowserFullscreen();
+    }
     try {
       await startOrResumeInterview(selected);
     } catch (err) {
+      if (selected === "video") {
+        disableInterviewGuards();
+        document.body.classList.remove("video-fullscreen-active");
+        exitBrowserFullscreen();
+      }
       showAlert(err.message);
     } finally {
       btn.disabled = false;
@@ -407,6 +703,8 @@
   micBtn.addEventListener("click", async () => {
     if (mediaRecorder && mediaRecorder.state === "recording") {
       mediaRecorder.stop();
+      isRecording = false;
+      isTranscribing = true;
       micBtn.textContent = "Transcribing...";
       micBtn.disabled = true;
       return;
@@ -415,32 +713,57 @@
       showAlert("Microphone access is not supported in this browser. Please type your answer.");
       return;
     }
+    const recordingQuestionId = currentQuestionId;
+    const recordingQuestionNumber = currentQuestionNumber;
+    const recordingSessionId = sessionId;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      activeMediaStream = stream;
       audioChunks = [];
       mediaRecorder = new MediaRecorder(stream);
+      isRecording = true;
       mediaRecorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) audioChunks.push(ev.data);
       };
       mediaRecorder.onstop = async () => {
+        isRecording = false;
+        isTranscribing = true;
         stream.getTracks().forEach((t) => t.stop());
+        if (activeMediaStream === stream) activeMediaStream = null;
         const blob = new Blob(audioChunks, { type: "audio/webm" });
         const formData = new FormData();
         formData.append("audio", blob, "answer.webm");
         try {
-          const res = await apiFetch(`/api/v1/sessions/${sessionId}/transcribe`, {
+          const res = await apiFetch(`/api/v1/sessions/${recordingSessionId}/transcribe`, {
             method: "POST",
             body: formData,
           });
-          const area = document.getElementById("answer-textarea");
-          area.value = (area.value ? area.value + " " : "") + res.transcript;
-          document.getElementById("answer-char-count").textContent =
-            `${area.value.length} characters`;
+          if (recordingSessionId !== sessionId) return;
+          const existing = answersByQuestionId[recordingQuestionId] || {
+            questionId: recordingQuestionId,
+            questionNumber: recordingQuestionNumber,
+            text: "",
+            submitted: false,
+          };
+          if (!existing.submitted) {
+            const updatedText = (existing.text ? existing.text + " " : "") + res.transcript;
+            answersByQuestionId[recordingQuestionId] = {
+              ...existing,
+              text: updatedText,
+            };
+            if (currentQuestionId === recordingQuestionId) {
+              const area = document.getElementById("answer-textarea");
+              area.value = updatedText;
+              document.getElementById("answer-char-count").textContent =
+                `${updatedText.length} characters`;
+            }
+          }
           micStatus.textContent = "Speech captured. Review your response and click Submit Answer.";
         } catch (err) {
           showAlert(err.message);
           micStatus.textContent = "Transcription failed—you can type your answer below.";
         } finally {
+          isTranscribing = false;
           micBtn.textContent = "Record Spoken Answer";
           micBtn.disabled = false;
         }
@@ -449,14 +772,34 @@
       micBtn.textContent = "Stop Recording";
       micStatus.textContent = "Recording... Click Stop Recording when finished.";
     } catch (err) {
+      isRecording = false;
+      isTranscribing = false;
       showAlert("Microphone permission denied. You can continue by typing your answer.");
     }
   });
 
   // Screen 5: Interview Room
   function renderQuestion(q, num, total) {
+    const answerAreaEl = document.getElementById("answer-textarea");
+    const charCountEl = document.getElementById("answer-char-count");
+    const isSameQuestion = currentQuestionId === q.question_id;
+
+    // Persist any unsaved draft for the outgoing question without overwriting submitted answers
+    if (currentQuestionId && !isSameQuestion) {
+      const prevRecord = answersByQuestionId[currentQuestionId];
+      if (!prevRecord || !prevRecord.submitted) {
+        answersByQuestionId[currentQuestionId] = {
+          questionId: currentQuestionId,
+          questionNumber: currentQuestionNumber,
+          text: answerAreaEl.value,
+          submitted: false,
+        };
+      }
+    }
+
     currentQuestionId = q.question_id;
     currentQuestionText = q.text;
+    currentQuestionNumber = num;
     const remaining = Math.max(0, total - num);
     document.getElementById("question-progress-pill").textContent = `Question ${num} of ${total}`;
     document.getElementById("question-remaining-pill").textContent = `${remaining} remaining`;
@@ -470,20 +813,48 @@
     document.getElementById("video-question-reason").textContent = q.reason || "";
     document.getElementById("video-q-meta").textContent = `Question ${num} of ${total} (${remaining} remaining)`;
 
-    document.getElementById("answer-textarea").value = "";
-    document.getElementById("answer-char-count").textContent = "0 characters";
+    if (!isSameQuestion) {
+      const activeRecord = answersByQuestionId[q.question_id];
+      const nextValue = activeRecord ? activeRecord.text : "";
+      answerAreaEl.value = nextValue;
+      charCountEl.textContent = `${nextValue.length} characters`;
+    } else if (!answersByQuestionId[q.question_id]) {
+      answersByQuestionId[q.question_id] = {
+        questionId: q.question_id,
+        questionNumber: num,
+        text: answerAreaEl.value,
+        submitted: false,
+      };
+    }
   }
 
   const answerArea = document.getElementById("answer-textarea");
   answerArea.addEventListener("input", () => {
-    document.getElementById("answer-char-count").textContent =
-      `${answerArea.value.length} characters`;
+    const val = answerArea.value;
+    document.getElementById("answer-char-count").textContent = `${val.length} characters`;
+    if (currentQuestionId) {
+      const existing = answersByQuestionId[currentQuestionId];
+      if (!existing || !existing.submitted) {
+        answersByQuestionId[currentQuestionId] = {
+          questionId: currentQuestionId,
+          questionNumber: currentQuestionNumber,
+          text: val,
+          submitted: false,
+        };
+      }
+    }
   });
 
   document.getElementById("form-answer").addEventListener("submit", async (e) => {
     e.preventDefault();
     clearAlert();
+    const submittingQuestionId = currentQuestionId;
+    const submittingQuestionNumber = currentQuestionNumber;
     const text = answerArea.value.trim();
+    if (!submittingQuestionId) {
+      showAlert("No active question found. Please wait a moment and try again.");
+      return;
+    }
     if (!text) {
       showAlert("Please enter an answer before submitting.");
       return;
@@ -492,18 +863,28 @@
     const btn = document.getElementById("btn-submit-answer");
     btn.disabled = true;
     btn.textContent = "Evaluating...";
-    const clientRequestId = `${sessionId}-${currentQuestionId}-${Date.now()}`;
+    isSubmittingAnswer = true;
+    const clientRequestId = `${sessionId}-${submittingQuestionId}-${Date.now()}`;
 
     try {
       const data = await apiFetch(`/api/v1/sessions/${sessionId}/answers`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          question_id: currentQuestionId,
+          question_id: submittingQuestionId,
           answer_text: text,
           client_request_id: clientRequestId,
         }),
       });
+      videoSyncSeq++;
+
+      // Lock the submitted answer exclusively under its own question ID
+      answersByQuestionId[submittingQuestionId] = {
+        questionId: submittingQuestionId,
+        questionNumber: submittingQuestionNumber,
+        text,
+        submitted: true,
+      };
 
       const fbBox = document.getElementById("last-feedback-box");
       const fbContent = document.getElementById("last-feedback-content");
@@ -522,23 +903,36 @@
     } catch (err) {
       showAlert(err.message);
     } finally {
+      isSubmittingAnswer = false;
       btn.disabled = false;
       btn.textContent = "Submit Answer";
     }
   });
 
   document.getElementById("btn-end-early").addEventListener("click", async () => {
-    if (!sessionId) return;
+    if (!sessionId || isEndingInterview) return;
+    isEndingInterview = true;
+    const btn = document.getElementById("btn-end-early");
+    btn.disabled = true;
     try {
+      stopVideoQuestionSync();
+      stopMediaStreams();
+      disableInterviewGuards();
       await apiFetch(`/api/v1/sessions/${sessionId}/complete`, { method: "POST" });
+      document.body.classList.remove("video-fullscreen-active");
+      exitBrowserFullscreen();
       await loadReport();
     } catch (err) {
       showAlert(err.message);
+    } finally {
+      isEndingInterview = false;
+      btn.disabled = false;
     }
   });
 
   // Screen 6: Report
   async function loadReport() {
+    cleanupInterviewExit();
     const report = await apiFetch(`/api/v1/sessions/${sessionId}/report`);
     document.getElementById("report-heading").textContent =
       `${report.candidate_name}'s Interview Report`;
@@ -607,6 +1001,10 @@
   document.getElementById("btn-retake").addEventListener("click", () => {
     localStorage.removeItem(STORAGE_KEY);
     sessionId = null;
+    resetAnswerState();
+    tabSwitchCount = 0;
+    wasTabHidden = false;
+    updateTabSwitchBadge();
     showScreen("details");
   });
 
@@ -616,6 +1014,10 @@
       await apiFetch(`/api/v1/sessions/${sessionId}`, { method: "DELETE" });
       localStorage.removeItem(STORAGE_KEY);
       sessionId = null;
+      resetAnswerState();
+      tabSwitchCount = 0;
+      wasTabHidden = false;
+      updateTabSwitchBadge();
       showScreen("details");
       showAlert("Your session and all associated data have been deleted.", "success");
     } catch (err) {

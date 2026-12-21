@@ -12,6 +12,7 @@ from app.schemas.interview import (
     StartInterviewResponse,
     SubmitAnswerResponse,
     VideoAvatarState,
+    VideoSyncResponse,
 )
 from app.services.beyond_presence_service import (
     BeyondPresenceClient,
@@ -332,6 +333,30 @@ def submit_answer(
         and session.followups_used < settings.max_followups_per_session
     )
     next_seq = current_seq + 1
+    existing_next_q = (
+        db.query(InterviewQuestion)
+        .filter(
+            InterviewQuestion.session_id == session.id,
+            InterviewQuestion.sequence_number == next_seq,
+        )
+        .first()
+    )
+    if existing_next_q is not None:
+        return SubmitAnswerResponse(
+            session_id=session.id,
+            status=session.status,
+            feedback=AnswerFeedbackSummary(
+                strengths=strengths,
+                improvements=improvements,
+                evaluation_status=eval_status,
+                note=eval_note,
+            ),
+            next_question=_to_question_out(existing_next_q),
+            question_number=next_seq,
+            total_questions=session.planned_question_count,
+            completed=False,
+        )
+
     next_category = (
         question.category
         if should_followup
@@ -443,3 +468,179 @@ def retry_video_connection(
     session.video_session_json = video_state.model_dump()
     db.commit()
     return video_state
+
+
+def _extract_ai_question_turns(messages: list[dict]) -> list[str]:
+    """Group chronological Beyond Presence messages into AI interviewer turns."""
+    ordered = sorted(
+        enumerate(messages),
+        key=lambda item: (str(item[1].get("sent_at") or ""), item[0]),
+    )
+    turns: list[dict] = []
+    for _, msg in ordered:
+        sender = str(msg.get("sender") or "").strip().lower()
+        text = str(msg.get("message") or "").strip()
+        if not text:
+            continue
+        if sender in {"ai", "agent", "assistant"}:
+            if not turns or turns[-1]["has_user"]:
+                turns.append({"ai": [text], "has_user": False})
+            else:
+                turns[-1]["ai"].append(text)
+        elif sender == "user":
+            if turns:
+                turns[-1]["has_user"] = True
+    return [" ".join(t["ai"]).strip() for t in turns if t["ai"]]
+
+
+def _is_followup_question_text(text: str) -> bool:
+    """Detect whether a live AI interviewer message is a follow-up question."""
+    lower = text.lower()
+    markers = (
+        "follow-up",
+        "follow up",
+        "following up",
+        "elaborate",
+        "expand on",
+        "clarify",
+        "tell me more about that",
+    )
+    return any(marker in lower for marker in markers)
+
+
+def sync_video_question(
+    db: Session,
+    session: InterviewSession,
+    settings: Settings,
+) -> VideoSyncResponse:
+    """Synchronize the active video interview question with Beyond Presence conversation state."""
+    ordered_questions = sorted(session.questions, key=lambda q: q.sequence_number)
+    if session.status == SessionStatus.COMPLETED.value:
+        last_q = ordered_questions[-1] if ordered_questions else None
+        return VideoSyncResponse(
+            session_id=session.id,
+            status=session.status,
+            question=_to_question_out(last_q) if last_q else None,
+            question_number=last_q.sequence_number if last_q else 1,
+            total_questions=max(
+                session.planned_question_count,
+                last_q.sequence_number if last_q else 1,
+            ),
+            completed=True,
+        )
+
+    video_meta = session.video_session_json or {}
+    agent_id = video_meta.get("session_id")
+    if session.mode != "video" or not agent_id:
+        unanswered = [q for q in ordered_questions if q.answer is None]
+        current_q = unanswered[0] if unanswered else (ordered_questions[-1] if ordered_questions else None)
+        return VideoSyncResponse(
+            session_id=session.id,
+            status=session.status,
+            question=_to_question_out(current_q) if current_q else None,
+            question_number=current_q.sequence_number if current_q else 1,
+            total_questions=max(
+                session.planned_question_count,
+                current_q.sequence_number if current_q else 1,
+            ),
+            synced_from_live=False,
+            completed=False,
+        )
+
+    cached_conv_id = video_meta.get("conversation_id")
+    conv_id, messages = BeyondPresenceClient(settings).get_conversation_messages(
+        agent_id=agent_id,
+        conversation_id=cached_conv_id,
+    )
+
+    dirty = False
+    if conv_id and conv_id != cached_conv_id:
+        session.video_session_json = {**video_meta, "conversation_id": conv_id}
+        dirty = True
+
+    turns = _extract_ai_question_turns(messages)
+    if len(turns) >= 2:
+        q_by_seq: dict[int, InterviewQuestion] = {
+            q.sequence_number: q for q in ordered_questions
+        }
+        highest_live_seq = 1
+        newly_added: list[InterviewQuestion] = []
+
+        for seq in range(2, len(turns) + 1):
+            ai_text = turns[seq - 1].strip()
+            if not ai_text:
+                continue
+            if seq > session.planned_question_count and "?" not in ai_text:
+                continue
+            highest_live_seq = seq
+            if seq not in q_by_seq:
+                prev_q = q_by_seq.get(seq - 1)
+                is_followup = _is_followup_question_text(ai_text)
+                category = (
+                    prev_q.category
+                    if (is_followup and prev_q)
+                    else get_planned_category(session.interview_type, seq)
+                )
+                new_q = InterviewQuestion(
+                    session_id=session.id,
+                    question_text=ai_text,
+                    category=category,
+                    difficulty="medium",
+                    reason="Live AI video interviewer question.",
+                    is_followup=is_followup,
+                    parent_question_id=prev_q.id if (is_followup and prev_q) else None,
+                    sequence_number=seq,
+                )
+                db.add(new_q)
+                q_by_seq[seq] = new_q
+                newly_added.append(new_q)
+                dirty = True
+            else:
+                existing_q = q_by_seq[seq]
+                if (
+                    existing_q.reason == "Live AI video interviewer question."
+                    and existing_q.question_text != ai_text
+                    and len(ai_text) > len(existing_q.question_text)
+                ):
+                    existing_q.question_text = ai_text
+                    dirty = True
+
+        if dirty:
+            db.commit()
+            for q in newly_added:
+                db.refresh(q)
+
+        target_seq = max(max(q_by_seq.keys(), default=1), highest_live_seq)
+        current_q = q_by_seq.get(target_seq) or (ordered_questions[-1] if ordered_questions else None)
+        return VideoSyncResponse(
+            session_id=session.id,
+            status=session.status,
+            question=_to_question_out(current_q) if current_q else None,
+            question_number=current_q.sequence_number if current_q else 1,
+            total_questions=max(
+                session.planned_question_count,
+                current_q.sequence_number if current_q else 1,
+            ),
+            conversation_id=conv_id,
+            synced_from_live=highest_live_seq >= 2,
+            completed=False,
+        )
+
+    if dirty:
+        db.commit()
+
+    unanswered = [q for q in ordered_questions if q.answer is None]
+    current_q = unanswered[0] if unanswered else (ordered_questions[-1] if ordered_questions else None)
+    return VideoSyncResponse(
+        session_id=session.id,
+        status=session.status,
+        question=_to_question_out(current_q) if current_q else None,
+        question_number=current_q.sequence_number if current_q else 1,
+        total_questions=max(
+            session.planned_question_count,
+            current_q.sequence_number if current_q else 1,
+        ),
+        conversation_id=conv_id,
+        synced_from_live=False,
+        completed=False,
+    )

@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     beyond_presence_base_url: str = "https://api.bey.dev/v1"
     beyond_presence_avatar_id: str = "258b0d85-1643-4cbf-86fa-0f0521599317"
 
+    # Supabase Auth configuration
+    supabase_url: str = ""
+    supabase_anon_key: str = ""
+
     # Upload & PDF settings
     max_upload_mb: int = 5
     upload_dir: str = "/tmp/uploads" if os.environ.get("VERCEL") else "./uploads"
@@ -83,6 +87,15 @@ class Settings(BaseSettings):
             and self.beyond_presence_api_key.strip()
             and self.beyond_presence_base_url
             and self.beyond_presence_base_url.strip()
+        )
+
+    @property
+    def is_supabase_auth_configured(self) -> bool:
+        return bool(
+            self.supabase_url
+            and self.supabase_url.strip()
+            and self.supabase_anon_key
+            and self.supabase_anon_key.strip()
         )
 
 

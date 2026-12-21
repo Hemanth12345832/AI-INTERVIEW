@@ -1341,6 +1341,94 @@ table.data-table {
   margin-bottom: 14px;
 }
 
+/* Full-Screen Video Interview Mode */
+body.video-fullscreen-active {
+  overflow-x: hidden;
+  background: var(--surface);
+}
+
+body.video-fullscreen-active .navbar,
+body.video-fullscreen-active .footer,
+body.video-fullscreen-active .stepper {
+  display: none !important;
+}
+
+body.video-fullscreen-active .container,
+body.video-fullscreen-active .container-narrow,
+body.video-fullscreen-active main.container,
+body.video-fullscreen-active main.container-narrow {
+  max-width: 100%;
+  width: 100%;
+  padding: 16px 24px;
+  margin: 0;
+}
+
+body.video-fullscreen-active #screen-interview {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  min-height: calc(100vh - 32px);
+  padding: 18px 20px;
+  margin: 0;
+}
+
+body.video-fullscreen-active .video-room-grid {
+  grid-template-columns: 1.45fr 0.55fr;
+  align-items: stretch;
+}
+
+body.video-fullscreen-active .avatar-iframe {
+  height: clamp(420px, 64vh, 760px);
+}
+
+@media (max-width: 900px) {
+  body.video-fullscreen-active .video-room-grid {
+    grid-template-columns: 1fr;
+  }
+  body.video-fullscreen-active .avatar-iframe {
+    height: clamp(320px, 52vh, 520px);
+  }
+}
+
+/* Full-Screen / Tab-Switch Warning Modal */
+.guard-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.guard-modal-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 28px 24px;
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+
+.guard-modal-icon {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 1.5rem;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .feedback-banner {
   background: var(--success-soft);
   border: 1px solid #bbf7d0;

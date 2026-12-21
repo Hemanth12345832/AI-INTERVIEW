@@ -176,3 +176,207 @@ def test_provider_failure_preserves_session_during_evaluation(
     assert ans_resp.status_code == 200
     assert ans_resp.json()["feedback"]["evaluation_status"] == "pending"
     assert ans_resp.json()["next_question"] is not None
+
+
+def test_video_interview_live_question_sync(client: TestClient, monkeypatch) -> None:
+    from app.services.beyond_presence_service import BeyondPresenceClient, BeyondPresenceSession
+
+    fake_messages: list[dict] = [
+        {
+            "sender": "ai",
+            "message": "Hello Aarav, here is your first question: Tell me about your FastAPI project.",
+            "sent_at": "2026-12-19T14:00:00Z",
+        }
+    ]
+
+    def fake_create_avatar_session(self, **kwargs):
+        return BeyondPresenceSession(
+            available=True,
+            session_id="agent-test-123",
+            embed_url="https://bey.chat/agent-test-123",
+            status="connected",
+            message="Your AI interviewer is ready.",
+        )
+
+    def fake_get_conversation_messages(self, agent_id, conversation_id=None):
+        return "conv-test-123", list(fake_messages)
+
+    monkeypatch.setattr(BeyondPresenceClient, "create_avatar_session", fake_create_avatar_session)
+    monkeypatch.setattr(
+        BeyondPresenceClient, "get_conversation_messages", fake_get_conversation_messages
+    )
+
+    create_resp = client.post(
+        "/api/v1/sessions",
+        json={"candidate_name": "Aarav Mehta", "target_role": "Python Developer"},
+    )
+    session_id = create_resp.json()["session_id"]
+
+    with SAMPLE_PDF.open("rb") as f:
+        assert (
+            client.post(
+                f"/api/v1/sessions/{session_id}/resume",
+                files={"file": ("fresher_python_developer.pdf", f, "application/pdf")},
+            ).status_code
+            == 200
+        )
+
+    start_resp = client.post(f"/api/v1/sessions/{session_id}/start", json={"mode": "video"})
+    assert start_resp.status_code == 200
+    start_data = start_resp.json()
+    assert start_data["question_number"] == 1
+    q1_text = start_data["question"]["text"]
+
+    # Turn 1 only: sidebar stays on Q1
+    sync1 = client.get(f"/api/v1/sessions/{session_id}/video/sync").json()
+    assert sync1["question_number"] == 1
+    assert sync1["question"]["text"] == q1_text
+    assert sync1["synced_from_live"] is False
+    assert sync1["conversation_id"] == "conv-test-123"
+
+    # Candidate answers Q1, AI asks Q2
+    fake_messages.extend(
+        [
+            {"sender": "user", "message": "I built TaskFlow with FastAPI and SQLite.", "sent_at": "2026-12-19T14:00:30Z"},
+            {"sender": "ai", "message": "How did you handle database migrations and indexing?", "sent_at": "2026-12-19T14:00:35Z"},
+        ]
+    )
+    sync2 = client.get(f"/api/v1/sessions/{session_id}/video/sync").json()
+    assert sync2["question_number"] == 2
+    assert sync2["question"]["text"] == "How did you handle database migrations and indexing?"
+    assert sync2["question"]["is_followup"] is False
+    assert sync2["synced_from_live"] is True
+
+    # Candidate answers Q2, AI asks follow-up Q3
+    fake_messages.extend(
+        [
+            {"sender": "user", "message": "We added indexes on foreign keys.", "sent_at": "2026-12-19T14:01:00Z"},
+            {"sender": "ai", "message": "Could you elaborate on how you measured the query speedup?", "sent_at": "2026-12-19T14:01:05Z"},
+        ]
+    )
+    sync3 = client.get(f"/api/v1/sessions/{session_id}/video/sync").json()
+    assert sync3["question_number"] == 3
+    assert sync3["question"]["is_followup"] is True
+    assert "elaborate" in sync3["question"]["text"].lower()
+
+    # Candidate answers Q3, AI moves to Q4
+    fake_messages.extend(
+        [
+            {"sender": "user", "message": "EXPLAIN QUERY PLAN showed index scans.", "sent_at": "2026-12-19T14:01:40Z"},
+            {"sender": "ai", "message": "Describe a time you resolved a disagreement in a team.", "sent_at": "2026-12-19T14:01:45Z"},
+        ]
+    )
+    sync4 = client.get(f"/api/v1/sessions/{session_id}/video/sync").json()
+    assert sync4["question_number"] == 4
+    assert sync4["question"]["is_followup"] is False
+    assert sync4["question"]["text"] == "Describe a time you resolved a disagreement in a team."
+
+    # Complete & report remain intact
+    assert client.post(f"/api/v1/sessions/{session_id}/complete").status_code == 200
+    sync_done = client.get(f"/api/v1/sessions/{session_id}/video/sync").json()
+    assert sync_done["completed"] is True
+    assert client.get(f"/api/v1/sessions/{session_id}/report").status_code == 200
+
+
+def test_video_interview_question_answer_mapping_with_sync(client: TestClient, monkeypatch) -> None:
+    """Verify Q1->A1, Q2->A2, Q3->A3 mapping stays independent when live video/sync creates next questions."""
+    from app.services.beyond_presence_service import BeyondPresenceClient, BeyondPresenceSession
+
+    fake_messages: list[dict] = [
+        {
+            "sender": "ai",
+            "message": "Tell me about your main Python project.",
+            "sent_at": "2026-12-19T14:00:00Z",
+        }
+    ]
+
+    monkeypatch.setattr(
+        BeyondPresenceClient,
+        "create_avatar_session",
+        lambda self, **kwargs: BeyondPresenceSession(
+            available=True,
+            session_id="agent-qa-map-123",
+            embed_url="https://bey.chat/agent-qa-map-123",
+            status="connected",
+            message="Ready",
+        ),
+    )
+    monkeypatch.setattr(
+        BeyondPresenceClient,
+        "get_conversation_messages",
+        lambda self, agent_id, conversation_id=None: ("conv-qa-map-123", list(fake_messages)),
+    )
+    monkeypatch.setattr(
+        BeyondPresenceClient,
+        "update_agent_question",
+        lambda self, **kwargs: True,
+    )
+
+    session_id = client.post(
+        "/api/v1/sessions",
+        json={"candidate_name": "Priya Nair", "target_role": "Python Developer"},
+    ).json()["session_id"]
+
+    with SAMPLE_PDF.open("rb") as f:
+        assert (
+            client.post(
+                f"/api/v1/sessions/{session_id}/resume",
+                files={"file": ("fresher_python_developer.pdf", f, "application/pdf")},
+            ).status_code
+            == 200
+        )
+
+    start_data = client.post(f"/api/v1/sessions/{session_id}/start", json={"mode": "video"}).json()
+    q1 = start_data["question"]
+
+    # Simulate live avatar moving to Q2 before user submits Q1 answer
+    fake_messages.extend(
+        [
+            {"sender": "user", "message": "I built TaskFlow.", "sent_at": "2026-12-19T14:00:30Z"},
+            {"sender": "ai", "message": "How did you design the database schema?", "sent_at": "2026-12-19T14:00:35Z"},
+        ]
+    )
+    sync_q2 = client.get(f"/api/v1/sessions/{session_id}/video/sync").json()
+    q2 = sync_q2["question"]
+    assert q2["question_id"] != q1["question_id"]
+
+    # Submit A1 under Q1 -> backend reuses Q2 (no duplicate sequence_number=2)
+    ans1 = client.post(
+        f"/api/v1/sessions/{session_id}/answers",
+        json={"question_id": q1["question_id"], "answer_text": "Answer 1 for Q1"},
+    )
+    assert ans1.status_code == 200
+    assert ans1.json()["next_question"]["question_id"] == q2["question_id"]
+
+    # Submit A2 under Q2 -> advances to Q3
+    ans2 = client.post(
+        f"/api/v1/sessions/{session_id}/answers",
+        json={"question_id": q2["question_id"], "answer_text": "Answer 2 for Q2"},
+    )
+    assert ans2.status_code == 200
+    q3 = ans2.json()["next_question"]
+    assert q3["question_id"] not in {q1["question_id"], q2["question_id"]}
+
+    # Submit A3 under Q3
+    ans3 = client.post(
+        f"/api/v1/sessions/{session_id}/answers",
+        json={"question_id": q3["question_id"], "answer_text": "Answer 3 for Q3"},
+    )
+    assert ans3.status_code == 200
+
+    # Complete and verify final report preserves exact Q->A mapping
+    assert client.post(f"/api/v1/sessions/{session_id}/complete").status_code == 200
+    report = client.get(f"/api/v1/sessions/{session_id}/report").json()
+    details = report["question_details"]
+    assert len(details) == 3
+    assert [d["sequence_number"] for d in details] == [1, 2, 3]
+    assert [d["answer_text"] for d in details] == [
+        "Answer 1 for Q1",
+        "Answer 2 for Q2",
+        "Answer 3 for Q3",
+    ]
+    assert [d["question_id"] for d in details] == [
+        q1["question_id"],
+        q2["question_id"],
+        q3["question_id"],
+    ]

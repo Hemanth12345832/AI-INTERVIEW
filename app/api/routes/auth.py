@@ -23,6 +23,11 @@ from app.schemas.auth import (
     ChangePasswordRequest,
     ForgotPasswordRequest,
 )
+from app.services.supabase_auth_service import (
+    SUPABASE_AUTH_MANAGED_SENTINEL,
+    SupabaseAuthClient,
+    SupabaseAuthError,
+)
 
 router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
 
@@ -79,12 +84,31 @@ def candidate_signup(
             detail="An account with this email or username already exists.",
         )
 
-    account = CandidateAccount(
-        full_name=payload.full_name,
-        username=payload.username,
-        email=payload.email,
-        password_hash=hash_secret(payload.password),
-    )
+    if settings.is_supabase_auth_configured:
+        try:
+            supa_user = SupabaseAuthClient(settings).sign_up(
+                email=payload.email,
+                password=payload.password,
+                full_name=payload.full_name,
+                username=payload.username,
+            )
+        except SupabaseAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        account = CandidateAccount(
+            id=supa_user["user_id"],
+            full_name=payload.full_name,
+            username=payload.username,
+            email=payload.email,
+            password_hash=SUPABASE_AUTH_MANAGED_SENTINEL,
+        )
+    else:
+        account = CandidateAccount(
+            full_name=payload.full_name,
+            username=payload.username,
+            email=payload.email,
+            password_hash=hash_secret(payload.password),
+        )
     db.add(account)
     db.commit()
     db.refresh(account)
@@ -131,11 +155,68 @@ def candidate_login(
         )
         .first()
     )
-    if not account or not account.is_active or not verify_secret(payload.password, account.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username/email or password.",
-        )
+
+    if settings.is_supabase_auth_configured:
+        email_for_auth = account.email if account else (ident if "@" in ident else None)
+        authenticated_via_supabase = False
+        if email_for_auth:
+            try:
+                supa_user = SupabaseAuthClient(settings).sign_in_with_password(
+                    email=email_for_auth,
+                    password=payload.password,
+                )
+                authenticated_via_supabase = True
+                if not account:
+                    meta = supa_user.get("user_metadata") or {}
+                    derived_name = meta.get("full_name") or email_for_auth.split("@")[0]
+                    base_username = (meta.get("username") or email_for_auth.split("@")[0]).lower()[:50]
+                    candidate_username = base_username
+                    suffix = 1
+                    while (
+                        db.query(CandidateAccount)
+                        .filter(CandidateAccount.username == candidate_username)
+                        .first()
+                    ):
+                        suffix += 1
+                        candidate_username = f"{base_username}_{suffix}"[:60]
+                    account = CandidateAccount(
+                        id=supa_user["user_id"],
+                        full_name=derived_name,
+                        username=candidate_username,
+                        email=supa_user["email"].lower(),
+                        password_hash=SUPABASE_AUTH_MANAGED_SENTINEL,
+                    )
+                    db.add(account)
+                    db.commit()
+                    db.refresh(account)
+            except SupabaseAuthError:
+                authenticated_via_supabase = False
+
+        if not authenticated_via_supabase:
+            # Allow pre-migration local accounts to still log in
+            if (
+                account
+                and account.is_active
+                and account.password_hash != SUPABASE_AUTH_MANAGED_SENTINEL
+                and verify_secret(payload.password, account.password_hash)
+            ):
+                pass
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid username/email or password.",
+                )
+        elif not account.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid username/email or password.",
+            )
+    else:
+        if not account or not account.is_active or not verify_secret(payload.password, account.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid username/email or password.",
+            )
 
     login_rate_limiter.reset(rate_key)
     token = create_session_token(
@@ -158,11 +239,17 @@ def candidate_login(
 
 
 @router.post("/forgot-password")
-def forgot_password(payload: ForgotPasswordRequest) -> dict:
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    email = payload.email.strip().lower()
+    if settings.is_supabase_auth_configured:
+        SupabaseAuthClient(settings).recover_password(email)
     return {
         "accepted": True,
         "message": (
-            f"If an account exists for {payload.email.strip().lower()}, "
+            f"If an account exists for {email}, "
             "password reset instructions will be sent to that address."
         ),
     }

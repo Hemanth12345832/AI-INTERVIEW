@@ -172,3 +172,81 @@ def test_video_mode_never_redirects_to_text(client: TestClient) -> None:
     retry_resp = client.post(f"/api/v1/sessions/{session_id}/video/retry")
     assert retry_resp.status_code == 200
     assert "available" in retry_resp.json()
+
+
+def test_supabase_auth_signup_and_login_flow(
+    client: TestClient, test_settings, monkeypatch
+) -> None:
+    from app.core.config import get_settings
+    from app.main import app
+    from app.services.supabase_auth_service import SupabaseAuthClient, SupabaseAuthError
+
+    test_settings.supabase_url = "https://example-project.supabase.co"
+    test_settings.supabase_anon_key = "sb_publishable_test_key"
+    app.dependency_overrides[get_settings] = lambda: test_settings
+
+    supa_users: dict[str, dict] = {}
+    recovered: list[str] = []
+
+    def fake_sign_up(self, email, password, full_name, username):
+        if email in supa_users:
+            raise SupabaseAuthError("An account with this email already exists.", status_code=409)
+        user = {
+            "user_id": "supa-uuid-001",
+            "email": email,
+            "password": password,
+            "user_metadata": {"full_name": full_name, "username": username},
+            "access_token": "tok-123",
+        }
+        supa_users[email] = user
+        return user
+
+    def fake_sign_in(self, email, password):
+        user = supa_users.get(email)
+        if not user or user["password"] != password:
+            raise SupabaseAuthError("Invalid login credentials", status_code=401)
+        return user
+
+    def fake_recover(self, email):
+        recovered.append(email)
+        return True
+
+    monkeypatch.setattr(SupabaseAuthClient, "sign_up", fake_sign_up)
+    monkeypatch.setattr(SupabaseAuthClient, "sign_in_with_password", fake_sign_in)
+    monkeypatch.setattr(SupabaseAuthClient, "recover_password", fake_recover)
+
+    # 1. Signup creates user in Supabase Auth AND syncs candidate_accounts with same ID
+    signup = client.post(
+        "/api/v1/auth/signup",
+        json={
+            "full_name": "Rohan Verma",
+            "username": "rohan_v",
+            "email": "rohan@example.com",
+            "password": "StrongPassword123",
+            "confirm_password": "StrongPassword123",
+        },
+    )
+    assert signup.status_code == 201
+    assert signup.json()["user_id"] == "supa-uuid-001"
+    assert "rohan@example.com" in supa_users
+
+    # 2. Wrong password rejected
+    client.post("/api/v1/auth/logout")
+    bad_login = client.post(
+        "/api/v1/auth/login",
+        json={"identifier": "rohan@example.com", "password": "WrongPassword999"},
+    )
+    assert bad_login.status_code == 401
+
+    # 3. Login by username resolves email and authenticates via Supabase Auth
+    ok_login = client.post(
+        "/api/v1/auth/login",
+        json={"identifier": "rohan_v", "password": "StrongPassword123"},
+    )
+    assert ok_login.status_code == 200
+    assert ok_login.json()["user_id"] == "supa-uuid-001"
+
+    # 4. Password recovery invokes Supabase Auth
+    rec = client.post("/api/v1/auth/forgot-password", json={"email": "rohan@example.com"})
+    assert rec.status_code == 200
+    assert recovered == ["rohan@example.com"]

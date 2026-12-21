@@ -14,6 +14,7 @@ from app.schemas.interview import (
     SubmitAnswerRequest,
     SubmitAnswerResponse,
     VideoAvatarState,
+    VideoSyncResponse,
 )
 from app.services.groq_service import GroqService, GroqServiceError
 from app.services.interview_service import (
@@ -21,6 +22,7 @@ from app.services.interview_service import (
     retry_video_connection,
     start_interview,
     submit_answer,
+    sync_video_question,
 )
 from app.services.mode_service import evaluate_and_select_mode
 
@@ -138,6 +140,15 @@ def retry_video_endpoint(
     settings: Settings = Depends(get_settings),
 ) -> VideoAvatarState:
     return retry_video_connection(db, session, settings)
+
+
+@router.get("/{session_id}/video/sync", response_model=VideoSyncResponse)
+def sync_video_endpoint(
+    session: InterviewSession = Depends(get_session_or_404),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> VideoSyncResponse:
+    return sync_video_question(db, session, settings)
 
 
 @router.post("/{session_id}/transcribe")

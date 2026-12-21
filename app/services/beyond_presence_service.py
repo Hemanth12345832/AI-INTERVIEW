@@ -216,3 +216,65 @@ class BeyondPresenceClient:
         except Exception as exc:
             logger.warning("Beyond Presence agent update failed: %s", type(exc).__name__)
             return False
+
+    def get_conversation_messages(
+        self,
+        agent_id: str | None,
+        conversation_id: str | None = None,
+    ) -> tuple[str | None, list[dict]]:
+        """Fetch chronological messages for the Beyond Presence conversation bound to agent_id."""
+        if not agent_id or not self.settings.is_beyond_presence_configured:
+            return conversation_id, []
+        base_url = self.settings.beyond_presence_base_url.rstrip("/")
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                resolved_conv_id = conversation_id
+                if not resolved_conv_id:
+                    cursor: str | None = None
+                    for _ in range(3):
+                        params: dict[str, str | int] = {"limit": 50}
+                        if cursor:
+                            params["cursor"] = cursor
+                        conv_resp = client.get(
+                            f"{base_url}/conversations",
+                            headers=self._headers(),
+                            params=params,
+                        )
+                        conv_resp.raise_for_status()
+                        conv_data = conv_resp.json()
+                        items = (
+                            conv_data.get("data", [])
+                            if isinstance(conv_data, dict)
+                            else conv_data
+                        )
+                        for item in items:
+                            if item.get("agent_id") == agent_id and item.get("id"):
+                                resolved_conv_id = item["id"]
+                                break
+                        if resolved_conv_id:
+                            break
+                        cursor = (
+                            conv_data.get("next_cursor")
+                            if isinstance(conv_data, dict) and conv_data.get("has_more")
+                            else None
+                        )
+                        if not cursor:
+                            break
+
+                if not resolved_conv_id:
+                    return None, []
+
+                msg_resp = client.get(
+                    f"{base_url}/conversations/{resolved_conv_id}/messages",
+                    headers=self._headers(),
+                )
+                msg_resp.raise_for_status()
+                raw = msg_resp.json()
+                if isinstance(raw, list):
+                    return resolved_conv_id, raw
+                if isinstance(raw, dict):
+                    return resolved_conv_id, raw.get("data", raw.get("messages", []))
+                return resolved_conv_id, []
+        except Exception as exc:
+            logger.warning("Beyond Presence conversation sync failed: %s", type(exc).__name__)
+            return conversation_id, []
