@@ -3,7 +3,16 @@ import logging
 import re
 import time
 from typing import TypeVar
-from groq import Groq, RateLimitError, APITimeoutError, APIError
+from groq import (
+    APIConnectionError,
+    APIError,
+    APITimeoutError,
+    AuthenticationError,
+    Groq,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import Settings
@@ -45,7 +54,7 @@ class GroqService:
         self._client: Groq | None = None
         if settings.is_groq_configured and not settings.demo_mode:
             self._client = Groq(
-                api_key=settings.groq_api_key,
+                api_key=settings.groq_api_key.strip(),
                 timeout=settings.groq_timeout_seconds,
             )
 
@@ -90,10 +99,43 @@ class GroqService:
                     "The request took longer than expected. Your session is preserved—please try again.",
                     status_code=504,
                 ) from exc
+            except AuthenticationError as exc:
+                last_exc = exc
+                logger.error("Groq authentication error (HTTP 401); verify GROQ_API_KEY configuration.")
+                raise GroqServiceError(
+                    "AI service authentication failed. Your session is saved—please check the server configuration and try again.",
+                    status_code=502,
+                ) from exc
+            except PermissionDeniedError as exc:
+                last_exc = exc
+                logger.error("Groq permission error (HTTP 403); verify API key permissions and model access.")
+                raise GroqServiceError(
+                    "AI service access was denied. Your session is saved—please contact the administrator.",
+                    status_code=502,
+                ) from exc
+            except NotFoundError as exc:
+                last_exc = exc
+                logger.error("Groq resource/model not found (HTTP 404); configured model=%s", self.settings.groq_model)
+                raise GroqServiceError(
+                    "The configured AI model is currently unavailable. Your session is saved—please try again later.",
+                    status_code=502,
+                ) from exc
+            except APIConnectionError as exc:
+                last_exc = exc
+                cause_type = type(exc.__cause__).__name__ if exc.__cause__ else "None"
+                logger.error(
+                    "Groq connection error: %s (cause=%s)",
+                    type(exc).__name__,
+                    cause_type,
+                )
+                raise GroqServiceError(
+                    "Unable to connect to the AI service right now. Your session is saved—please try again shortly.",
+                    status_code=502,
+                ) from exc
             except APIError as exc:
                 last_exc = exc
                 err_text = redact_sensitive(str(exc))
-                logger.error("Groq API error: %s", err_text)
+                logger.error("Groq API error (%s): %s", type(exc).__name__, err_text)
                 raise GroqServiceError(
                     "We are temporarily unable to process your response. Your session is saved—please try again shortly.",
                     status_code=502,
