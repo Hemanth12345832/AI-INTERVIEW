@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     # Beyond Presence configuration
     beyond_presence_api_key: str = ""
     beyond_presence_base_url: str = "https://api.bey.dev/v1"
-    beyond_presence_avatar_id: str = "258b0d85-1643-4cbf-86fa-0f0521599317"
+    beyond_presence_avatar_id: str = "694c83e2-8895-4a98-bd16-56332ca3f449"
 
     # Supabase Auth configuration
     supabase_url: str = ""
